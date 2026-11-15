@@ -1,0 +1,1212 @@
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
+
+import 'profil_toko_screen.dart';
+
+const Color profilBlue = Color(0xFF0875E8);
+const Color profilLightBlue = Color(0xFFDCEEFF);
+
+class ProfilSayaScreen extends StatefulWidget {
+  final List<Map<String, dynamic>> products;
+  final Function(Map<String, dynamic>)? onOpenProduct;
+  final VoidCallback? onLogout;
+  final ValueChanged<Map<String, dynamic>>? onProfileChanged;
+
+  const ProfilSayaScreen({
+    super.key,
+    this.products = const [],
+    this.onOpenProduct,
+    this.onLogout,
+    this.onProfileChanged,
+  });
+
+  @override
+  State<ProfilSayaScreen> createState() => _ProfilSayaScreenState();
+}
+
+class _ProfilSayaScreenState extends State<ProfilSayaScreen> {
+  final ImagePicker picker = ImagePicker();
+
+  File? fotoProfil;
+
+  String nama = 'Nama Mahasiswa';
+  String username = '@username';
+  String bio = 'Belum ada bio profil.';
+  String whatsapp = '';
+  String fotoTokoPath = '';
+  String namaToko = '';
+  String alamatToko = '';
+  String bioToko = '';
+  double? latitudeToko;
+  double? longitudeToko;
+  bool sudahPunyaToko = false;
+  String bergabung = 'November 2026';
+
+  int get jumlahProduk => widget.products.length;
+  int get jumlahTerjual =>
+      widget.products.where((product) => product['status'] == 'Terjual').length;
+
+  int get jumlahProdukAktif =>
+      widget.products.where((product) => product['status'] != 'Terjual').length;
+
+  int pengikut = 0;
+  int mengikuti = 0;
+
+  // Contoh data ulasan
+  final Map<int, int> ratingCounts = {5: 0, 4: 0, 3: 0, 2: 0, 1: 0};
+
+  Future<void> pilihFoto() async {
+    final XFile? image = await picker.pickImage(
+      source: ImageSource.gallery,
+      imageQuality: 85,
+      maxWidth: 1000,
+    );
+
+    if (image == null || !mounted) return;
+
+    setState(() {
+      fotoProfil = File(image.path);
+    });
+  }
+
+  Future<void> editProfil() async {
+    final result = await Navigator.push<Map<String, dynamic>>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => EditProfilAkunPage(
+          nama: nama,
+          username: username,
+          bio: bio,
+          whatsapp: whatsapp,
+          fotoPath: fotoProfil?.path,
+        ),
+      ),
+    );
+
+    if (result == null || !mounted) return;
+
+    setState(() {
+      nama = result['nama'] as String;
+      username = result['username'] as String;
+      bio = result['bio'] as String;
+      whatsapp = result['whatsapp'] as String;
+      final path = result['fotoPath'] as String?;
+      fotoProfil = path == null || path.isEmpty ? null : File(path);
+    });
+
+    widget.onProfileChanged?.call(result);
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Profil berhasil diperbarui.')),
+    );
+  }
+
+  Future<void> bukaTokoSaya() async {
+    final result = await Navigator.push<Map<String, dynamic>>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => ProfilTokoScreen(
+          initialData: sudahPunyaToko
+              ? {
+                  'namaToko': namaToko,
+                  'alamat': alamatToko,
+                  'bio': bioToko,
+                  'whatsapp': whatsapp,
+                  'fotoToko': fotoTokoPath,
+                  'latitude': latitudeToko,
+                  'longitude': longitudeToko,
+                }
+              : null,
+        ),
+      ),
+    );
+    if (result == null || !mounted) return;
+
+    setState(() {
+      sudahPunyaToko = true;
+      namaToko = result['namaToko']?.toString() ?? '';
+      alamatToko = result['alamat']?.toString() ?? '';
+      bioToko = result['bio']?.toString() ?? '';
+      whatsapp = result['whatsapp']?.toString() ?? whatsapp;
+      fotoTokoPath = result['fotoToko']?.toString() ?? '';
+      latitudeToko = (result['latitude'] as num?)?.toDouble();
+      longitudeToko = (result['longitude'] as num?)?.toDouble();
+    });
+    widget.onProfileChanged?.call({
+      ...result,
+      'sudahPunyaToko': true,
+    });
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Toko berhasil dibuat. Kamu sekarang bisa mulai berjualan!')),
+    );
+  }
+
+  void bukaMenuProfil() {
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: Colors.white,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (sheetContext) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(18, 24, 18, 22),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              _menuItem(
+                Icons.person_outline,
+                'Edit Profil',
+                'Perbarui informasi akun pribadi',
+                () {
+                  Navigator.pop(sheetContext);
+                  editProfil();
+                },
+              ),
+              const SizedBox(height: 10),
+              _menuItem(
+                Icons.store_outlined,
+                sudahPunyaToko ? 'Toko Saya' : 'Mulai Berjualan',
+                sudahPunyaToko
+                    ? 'Lihat informasi toko kamu'
+                    : 'Buat toko untuk mulai berjualan di MAVORA',
+                () {
+                  Navigator.pop(sheetContext);
+                  bukaTokoSaya();
+                },
+              ),
+              const SizedBox(height: 10),
+              _menuItem(
+                Icons.star_outline,
+                'Beri Ulasan Aplikasi',
+                'Bagikan pengalaman menggunakan MAVORA',
+                () {
+                  Navigator.pop(sheetContext);
+                  bukaDialogUlasan();
+                },
+              ),
+              const SizedBox(height: 10),
+              _menuItem(
+                Icons.logout,
+                'Keluar Akun',
+                'Keluar dari akun MAVORA',
+                () {
+                  Navigator.pop(sheetContext);
+                  bukaDialogLogout();
+                },
+                danger: true,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _menuItem(
+    IconData icon,
+    String title,
+    String subtitle,
+    VoidCallback onTap, {
+    bool danger = false,
+  }) {
+    final color = danger ? Colors.red : profilBlue;
+    return ListTile(
+      onTap: onTap,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      tileColor: const Color(0xFFF7FAFE),
+      leading: CircleAvatar(
+        backgroundColor: danger ? const Color(0xFFFFEEEE) : profilLightBlue,
+        child: Icon(icon, color: color),
+      ),
+      title: Text(title, style: const TextStyle(fontWeight: FontWeight.bold)),
+      subtitle: Text(subtitle, style: const TextStyle(fontSize: 11)),
+      trailing: const Icon(Icons.chevron_right),
+    );
+  }
+
+  void bukaDialogUlasan() {
+    int pilihan = 0;
+    showDialog<void>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (context, setDialogState) => AlertDialog(
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(22),
+          ),
+          title: const Row(
+            children: [
+              Icon(Icons.star, color: profilBlue),
+              SizedBox(width: 10),
+              Text('Beri Kami Penilaian', style: TextStyle(fontSize: 17)),
+            ],
+          ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Text(
+                'Seberapa puas Anda menggunakan MAVORA?',
+                textAlign: TextAlign.center,
+              ),
+              const SizedBox(height: 18),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: List.generate(
+                  5,
+                  (index) => IconButton(
+                    visualDensity: VisualDensity.compact,
+                    onPressed: () => setDialogState(() => pilihan = index + 1),
+                    icon: Icon(
+                      index < pilihan ? Icons.star : Icons.star_border,
+                      color: const Color(0xFFFFB52E),
+                      size: 34,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: const Text('Nanti Saja'),
+            ),
+            ElevatedButton(
+              onPressed: pilihan == 0
+                  ? null
+                  : () {
+                      final rating = pilihan;
+                      Navigator.pop(dialogContext);
+
+                      String judul;
+                      String pesan;
+
+                      switch (rating) {
+                        case 1:
+                          judul = 'Mohon Maaf';
+                          pesan =
+                              'Mohon maaf atas pengalaman yang kurang menyenangkan. Terima kasih atas penilaian dan masukan yang diberikan. MAVORA akan terus berusaha menjadi lebih baik.';
+                          break;
+                        case 2:
+                          judul = 'Terima Kasih atas Masukannya';
+                          pesan =
+                              'Mohon maaf jika MAVORA belum memenuhi harapan. Terima kasih sudah memberikan penilaian. Masukan ini akan menjadi bahan evaluasi kami.';
+                          break;
+                        case 3:
+                          judul = 'Terima Kasih';
+                          pesan =
+                              'Terima kasih sudah memberikan penilaian dan masukan untuk MAVORA. Kami akan terus melakukan pengembangan agar pengalaman menggunakan aplikasi semakin baik.';
+                          break;
+                        case 4:
+                          judul = 'Terima Kasih!';
+                          pesan =
+                              'Terima kasih atas penilaian positif yang diberikan. Senang mengetahui MAVORA dapat memberikan pengalaman yang baik.';
+                          break;
+                        case 5:
+                          judul = 'Terima Kasih Banyak!';
+                          pesan =
+                              'Terima kasih atas dukungan dan kepercayaan terhadap MAVORA. Kami senang aplikasi ini disukai dan akan terus berusaha memberikan layanan terbaik.';
+                          break;
+                        default:
+                          judul = 'Terima Kasih';
+                          pesan = 'Terima kasih atas penilaian untuk MAVORA.';
+                      }
+
+                      if (!mounted) return;
+
+                      showDialog<void>(
+                        context: context,
+                        builder: (resultContext) => AlertDialog(
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(22),
+                          ),
+                          title: Row(
+                            children: [
+                              const Icon(
+                                Icons.check_circle_outline,
+                                color: profilBlue,
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Text(
+                                  judul,
+                                  style: const TextStyle(fontSize: 18),
+                                ),
+                              ),
+                            ],
+                          ),
+                          content: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Row(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: List.generate(
+                                  5,
+                                  (index) => Icon(
+                                    index < rating
+                                        ? Icons.star
+                                        : Icons.star_border,
+                                    color: const Color(0xFFFFB52E),
+                                    size: 28,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(height: 16),
+                              Text(
+                                pesan,
+                                textAlign: TextAlign.center,
+                              ),
+                            ],
+                          ),
+                          actions: [
+                            ElevatedButton(
+                              onPressed: () =>
+                                  Navigator.pop(resultContext),
+                              child: const Text('Tutup'),
+                            ),
+                          ],
+                        ),
+                      );
+                    },
+              child: const Text('Kirim Penilaian'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void bukaDialogLogout() {
+    showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
+        title: const Row(
+          children: [
+            Icon(Icons.logout, color: Colors.red),
+            SizedBox(width: 10),
+            Text('Keluar Akun'),
+          ],
+        ),
+        content: const Text(
+          'Sesi akun akan diakhiri dan Anda perlu login kembali. Yakin ingin keluar?',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('Batal'),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Colors.red,
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () {
+              Navigator.pop(dialogContext);
+              widget.onLogout?.call();
+            },
+            child: const Text('Ya, Keluar'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _field(TextEditingController controller, String label, IconData icon) {
+    return TextField(
+      controller: controller,
+      decoration: InputDecoration(
+        labelText: label,
+        prefixIcon: Icon(icon, color: profilBlue),
+        border: OutlineInputBorder(borderRadius: BorderRadius.circular(13)),
+      ),
+    );
+  }
+
+  double get totalRating {
+    int total = 0;
+    int jumlah = 0;
+
+    ratingCounts.forEach((star, count) {
+      total += star * count;
+      jumlah += count;
+    });
+
+    if (jumlah == 0) return 0;
+    return total / jumlah;
+  }
+
+  int get totalUlasan {
+    return ratingCounts.values.fold(0, (a, b) => a + b);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: const Color(0xFFF7FAFE),
+      appBar: AppBar(
+        backgroundColor: Colors.white,
+        surfaceTintColor: Colors.white,
+        elevation: 0,
+        title: const Text(
+          'Profil Saya',
+          style: TextStyle(
+            color: Colors.black87,
+            fontWeight: FontWeight.bold,
+            fontSize: 20,
+          ),
+        ),
+        actions: [
+          IconButton(
+            onPressed: bukaMenuProfil,
+            icon: const Icon(Icons.menu, color: profilBlue),
+            tooltip: 'Menu Profil',
+          ),
+          const SizedBox(width: 5),
+        ],
+      ),
+      body: ListView(
+        padding: const EdgeInsets.fromLTRB(16, 18, 16, 30),
+        children: [
+          // IDENTITAS PENGGUNA
+          Container(
+            padding: const EdgeInsets.all(18),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(18),
+            ),
+            child: Column(
+              children: [
+                Stack(
+                  children: [
+                    CircleAvatar(
+                      radius: 48,
+                      backgroundColor: profilLightBlue,
+                      backgroundImage: fotoProfil != null
+                          ? FileImage(fotoProfil!)
+                          : null,
+                      child: fotoProfil == null
+                          ? const Icon(
+                              Icons.person,
+                              color: profilBlue,
+                              size: 55,
+                            )
+                          : null,
+                    ),
+                    Positioned(
+                      bottom: 0,
+                      right: 0,
+                      child: InkWell(
+                        onTap: pilihFoto,
+                        child: Container(
+                          padding: const EdgeInsets.all(8),
+                          decoration: const BoxDecoration(
+                            color: profilBlue,
+                            shape: BoxShape.circle,
+                          ),
+                          child: const Icon(
+                            Icons.camera_alt,
+                            color: Colors.white,
+                            size: 17,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+
+                const SizedBox(height: 13),
+
+                Text(
+                  nama,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                    fontSize: 19,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+
+                const SizedBox(height: 4),
+
+                Text(
+                  username,
+                  style: const TextStyle(color: profilBlue, fontSize: 13),
+                ),
+                const SizedBox(height: 7),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                  decoration: BoxDecoration(
+                    color: profilLightBlue,
+                    borderRadius: BorderRadius.circular(20),
+                  ),
+                  child: Text(
+                    sudahPunyaToko ? 'Pembeli & Penjual' : 'Akun Mahasiswa',
+                    style: const TextStyle(
+                      color: profilBlue,
+                      fontSize: 10,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+
+                const SizedBox(height: 9),
+
+                Text(
+                  bio,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                    fontSize: 12,
+                    color: Colors.black54,
+                    height: 1.5,
+                  ),
+                ),
+
+                const SizedBox(height: 12),
+
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    const Icon(
+                      Icons.calendar_month_outlined,
+                      color: Colors.grey,
+                      size: 15,
+                    ),
+                    const SizedBox(width: 5),
+                    Text(
+                      'Bergabung sejak $bergabung',
+                      style: const TextStyle(color: Colors.grey, fontSize: 11),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+
+          const SizedBox(height: 15),
+
+          // PENGIKUT DAN MENGIKUTI
+          Container(
+            padding: const EdgeInsets.symmetric(vertical: 18),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(17),
+            ),
+            child: Row(
+              children: [
+                _socialStat('Produk', jumlahProduk),
+                _verticalDivider(),
+                _socialStat('Pengikut', pengikut),
+                _verticalDivider(),
+                _socialStat('Mengikuti', mengikuti),
+              ],
+            ),
+          ),
+
+          const SizedBox(height: 22),
+
+          const Text(
+            'Aktivitas Saya',
+            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 17),
+          ),
+
+          const SizedBox(height: 12),
+
+          // STATISTIK PRODUK
+          Container(
+            padding: const EdgeInsets.symmetric(vertical: 19),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(17),
+            ),
+            child: Row(
+              children: [
+                _activityStat(
+                  Icons.inventory_2_outlined,
+                  'Aktif',
+                  jumlahProdukAktif.toString(),
+                ),
+                _verticalDivider(),
+                _activityStat(
+                  Icons.shopping_bag_outlined,
+                  'Terjual',
+                  jumlahTerjual.toString(),
+                ),
+                _verticalDivider(),
+                _activityStat(
+                  Icons.star_outline,
+                  'Ulasan',
+                  totalRating.toStringAsFixed(1),
+                ),
+              ],
+            ),
+          ),
+
+          const SizedBox(height: 23),
+
+          // Ulasan
+          const Text(
+            'Penilaian Pembeli',
+            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 17),
+          ),
+
+          const SizedBox(height: 12),
+
+          Container(
+            padding: const EdgeInsets.all(18),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(17),
+            ),
+            child: Column(
+              children: [
+                Row(
+                  children: [
+                    Column(
+                      children: [
+                        Text(
+                          totalRating.toStringAsFixed(1),
+                          style: const TextStyle(
+                            fontSize: 36,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                        Row(
+                          children: List.generate(
+                            5,
+                            (_) => const Icon(
+                              Icons.star,
+                              color: Colors.amber,
+                              size: 15,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 5),
+                        Text(
+                          '$totalUlasan ulasan',
+                          style: const TextStyle(
+                            fontSize: 11,
+                            color: Colors.grey,
+                          ),
+                        ),
+                      ],
+                    ),
+
+                    const SizedBox(width: 25),
+
+                    Expanded(
+                      child: Column(
+                        children: List.generate(5, (index) {
+                          final star = 5 - index;
+                          final count = ratingCounts[star] ?? 0;
+                          final fraction = totalUlasan == 0
+                              ? 0.0
+                              : count / totalUlasan;
+
+                          return Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 3),
+                            child: Row(
+                              children: [
+                                Text(
+                                  '$star',
+                                  style: const TextStyle(fontSize: 11),
+                                ),
+                                const SizedBox(width: 4),
+                                const Icon(
+                                  Icons.star,
+                                  color: Colors.amber,
+                                  size: 13,
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: ClipRRect(
+                                    borderRadius: BorderRadius.circular(8),
+                                    child: LinearProgressIndicator(
+                                      value: fraction,
+                                      minHeight: 7,
+                                      backgroundColor: Colors.grey.shade200,
+                                      color: Colors.amber,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 7),
+                                SizedBox(
+                                  width: 20,
+                                  child: Text(
+                                    '$count',
+                                    textAlign: TextAlign.end,
+                                    style: const TextStyle(
+                                      fontSize: 10,
+                                      color: Colors.grey,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          );
+                        }),
+                      ),
+                    ),
+                  ],
+                ),
+
+                const SizedBox(height: 15),
+                const Divider(),
+                const SizedBox(height: 5),
+
+                const Text(
+                  'Ulasan pembeli akan muncul setelah transaksi selesai.',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    color: Colors.grey,
+                    fontSize: 11,
+                    height: 1.5,
+                  ),
+                ),
+              ],
+            ),
+          ),
+
+          const SizedBox(height: 23),
+
+          // Produk saya
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              const Text(
+                'Produk Saya',
+                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 17),
+              ),
+              Text(
+                '$jumlahProduk produk',
+                style: const TextStyle(color: Colors.grey, fontSize: 12),
+              ),
+            ],
+          ),
+
+          const SizedBox(height: 12),
+
+          if (widget.products.isEmpty)
+            Container(
+              padding: const EdgeInsets.all(24),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(17),
+              ),
+              child: Column(
+                children: [
+                  Icon(
+                    Icons.inventory_2_outlined,
+                    size: 48,
+                    color: profilBlue.withOpacity(0.55),
+                  ),
+                  const SizedBox(height: 12),
+                  const Text(
+                    'Belum Ada Produk',
+                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+                  ),
+                  const SizedBox(height: 6),
+                  const Text(
+                    'Produk yang kamu jual akan muncul di sini.',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(color: Colors.grey, fontSize: 12),
+                  ),
+                ],
+              ),
+            )
+          else
+            GridView.builder(
+              shrinkWrap: true,
+              physics: const NeverScrollableScrollPhysics(),
+              itemCount: widget.products.length,
+              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                crossAxisCount: 2,
+                crossAxisSpacing: 12,
+                mainAxisSpacing: 12,
+                childAspectRatio: 0.72,
+              ),
+              itemBuilder: (context, index) {
+                final product = widget.products[index];
+                final images = product['images'] as List<dynamic>? ?? [];
+                final isSold = product['status'] == 'Terjual';
+
+                return InkWell(
+                  borderRadius: BorderRadius.circular(15),
+                  onTap: widget.onOpenProduct == null
+                      ? null
+                      : () => widget.onOpenProduct!(product),
+                  child: Container(
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      borderRadius: BorderRadius.circular(15),
+                      border: Border.all(color: Colors.grey.shade200),
+                    ),
+                    clipBehavior: Clip.antiAlias,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Expanded(
+                          flex: 6,
+                          child: Stack(
+                            fit: StackFit.expand,
+                            children: [
+                              if (images.isNotEmpty)
+                                Image.file(
+                                  File(images.first.toString()),
+                                  fit: BoxFit.cover,
+                                  errorBuilder: (_, __, ___) => Container(
+                                    color: profilLightBlue,
+                                    child: const Icon(
+                                      Icons.broken_image_outlined,
+                                      color: profilBlue,
+                                      size: 48,
+                                    ),
+                                  ),
+                                )
+                              else
+                                Container(
+                                  color:
+                                      (product['color'] as Color?) ??
+                                      profilLightBlue,
+                                  child: Icon(
+                                    product['icon'] as IconData? ??
+                                        Icons.shopping_bag_outlined,
+                                    color: profilBlue,
+                                    size: 55,
+                                  ),
+                                ),
+                              if (isSold)
+                                Container(
+                                  color: Colors.black26,
+                                  alignment: Alignment.center,
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 12,
+                                      vertical: 7,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: Colors.red,
+                                      borderRadius: BorderRadius.circular(8),
+                                    ),
+                                    child: const Text(
+                                      'TERJUAL',
+                                      style: TextStyle(
+                                        color: Colors.white,
+                                        fontWeight: FontWeight.bold,
+                                        fontSize: 11,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+                        Expanded(
+                          flex: 4,
+                          child: Padding(
+                            padding: const EdgeInsets.all(9),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                Text(
+                                  product['name']?.toString() ?? 'Tanpa nama',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.bold,
+                                    fontSize: 12,
+                                  ),
+                                ),
+                                Text(
+                                  product['price']?.toString() ?? '-',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    color: profilBlue,
+                                    fontWeight: FontWeight.bold,
+                                    fontSize: 14,
+                                  ),
+                                ),
+                                Row(
+                                  children: [
+                                    const Icon(
+                                      Icons.location_on_outlined,
+                                      size: 13,
+                                      color: Colors.grey,
+                                    ),
+                                    const SizedBox(width: 3),
+                                    Expanded(
+                                      child: Text(
+                                        product['region']?.toString() ?? '-',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(
+                                          color: Colors.grey,
+                                          fontSize: 10,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              },
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _socialStat(String label, int value) {
+    return Expanded(
+      child: Column(
+        children: [
+          Text(
+            '$value',
+            style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+          ),
+          const SizedBox(height: 4),
+          Text(label, style: const TextStyle(fontSize: 11, color: Colors.grey)),
+        ],
+      ),
+    );
+  }
+
+  Widget _activityStat(IconData icon, String label, String value) {
+    return Expanded(
+      child: Column(
+        children: [
+          Icon(icon, color: profilBlue, size: 23),
+          const SizedBox(height: 7),
+          Text(
+            value,
+            style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 17),
+          ),
+          const SizedBox(height: 4),
+          Text(label, style: const TextStyle(color: Colors.grey, fontSize: 11)),
+        ],
+      ),
+    );
+  }
+
+  Widget _verticalDivider() {
+    return Container(height: 38, width: 1, color: Colors.grey.shade200);
+  }
+}
+
+
+class EditProfilAkunPage extends StatefulWidget {
+  final String nama;
+  final String username;
+  final String bio;
+  final String whatsapp;
+  final String? fotoPath;
+
+  const EditProfilAkunPage({
+    super.key,
+    required this.nama,
+    required this.username,
+    required this.bio,
+    required this.whatsapp,
+    this.fotoPath,
+  });
+
+  @override
+  State<EditProfilAkunPage> createState() => _EditProfilAkunPageState();
+}
+
+class _EditProfilAkunPageState extends State<EditProfilAkunPage> {
+  final _formKey = GlobalKey<FormState>();
+  final _picker = ImagePicker();
+  late final TextEditingController _namaController;
+  late final TextEditingController _usernameController;
+  late final TextEditingController _bioController;
+  late final TextEditingController _whatsappController;
+  File? _foto;
+
+  @override
+  void initState() {
+    super.initState();
+    _namaController = TextEditingController(text: widget.nama);
+    _usernameController = TextEditingController(text: widget.username);
+    _bioController = TextEditingController(text: widget.bio);
+    _whatsappController = TextEditingController(text: widget.whatsapp);
+    if (widget.fotoPath != null && widget.fotoPath!.isNotEmpty) {
+      _foto = File(widget.fotoPath!);
+    }
+  }
+
+  @override
+  void dispose() {
+    _namaController.dispose();
+    _usernameController.dispose();
+    _bioController.dispose();
+    _whatsappController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _pilihFoto() async {
+    final source = await showModalBottomSheet<ImageSource>(
+      context: context,
+      builder: (context) => SafeArea(
+        child: Wrap(
+          children: [
+            ListTile(
+              leading: const Icon(Icons.photo_library_outlined),
+              title: const Text('Pilih dari Galeri'),
+              onTap: () => Navigator.pop(context, ImageSource.gallery),
+            ),
+            ListTile(
+              leading: const Icon(Icons.camera_alt_outlined),
+              title: const Text('Ambil dari Kamera'),
+              onTap: () => Navigator.pop(context, ImageSource.camera),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (source == null) return;
+    final image = await _picker.pickImage(
+      source: source,
+      imageQuality: 85,
+      maxWidth: 1000,
+    );
+    if (image != null && mounted) setState(() => _foto = File(image.path));
+  }
+
+  InputDecoration _decoration(String label, IconData icon, {String? hint}) {
+    return InputDecoration(
+      labelText: label,
+      hintText: hint,
+      prefixIcon: Icon(icon, color: profilBlue),
+      filled: true,
+      fillColor: const Color(0xFFF7FAFE),
+      border: OutlineInputBorder(borderRadius: BorderRadius.circular(14)),
+      enabledBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(14),
+        borderSide: BorderSide(color: Colors.grey.shade300),
+      ),
+      focusedBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(14),
+        borderSide: const BorderSide(color: profilBlue, width: 1.5),
+      ),
+    );
+  }
+
+  void _simpan() {
+    if (!_formKey.currentState!.validate()) return;
+    Navigator.pop(context, <String, dynamic>{
+      'nama': _namaController.text.trim(),
+      'username': _usernameController.text.trim(),
+      'bio': _bioController.text.trim(),
+      'whatsapp': _whatsappController.text.trim(),
+      'fotoPath': _foto?.path,
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: const Color(0xFFF7FAFE),
+      appBar: AppBar(
+        title: const Text('Edit Profil'),
+        backgroundColor: Colors.white,
+        surfaceTintColor: Colors.white,
+        actions: [
+          TextButton(onPressed: _simpan, child: const Text('Simpan')),
+        ],
+      ),
+      body: Form(
+        key: _formKey,
+        child: ListView(
+          padding: const EdgeInsets.all(16),
+          children: [
+            Center(
+              child: GestureDetector(
+                onTap: _pilihFoto,
+                child: Stack(
+                  children: [
+                    CircleAvatar(
+                      radius: 48,
+                      backgroundColor: profilLightBlue,
+                      backgroundImage: _foto != null ? FileImage(_foto!) : null,
+                      child: _foto == null
+                          ? const Icon(Icons.person, color: profilBlue, size: 42)
+                          : null,
+                    ),
+                    const Positioned(
+                      right: 0,
+                      bottom: 0,
+                      child: CircleAvatar(
+                        radius: 16,
+                        backgroundColor: profilBlue,
+                        child: Icon(Icons.camera_alt, size: 17, color: Colors.white),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 24),
+            TextFormField(
+              controller: _namaController,
+              decoration: _decoration('Nama Lengkap', Icons.person_outline),
+              validator: (v) => v == null || v.trim().isEmpty
+                  ? 'Nama lengkap wajib diisi'
+                  : null,
+            ),
+            const SizedBox(height: 14),
+            TextFormField(
+              controller: _usernameController,
+              decoration: _decoration('Username', Icons.alternate_email),
+              validator: (v) => v == null || v.trim().length < 3
+                  ? 'Username minimal 3 karakter'
+                  : null,
+            ),
+            const SizedBox(height: 14),
+            TextFormField(
+              controller: _bioController,
+              maxLines: 3,
+              maxLength: 150,
+              decoration: _decoration('Bio Profil (Opsional)', Icons.description_outlined),
+            ),
+            const SizedBox(height: 14),
+            TextFormField(
+              controller: _whatsappController,
+              keyboardType: TextInputType.phone,
+              decoration: _decoration('Nomor WhatsApp (Opsional)', Icons.phone_outlined),
+              validator: (v) {
+                final value = v?.trim() ?? '';
+                if (value.isNotEmpty && !RegExp(r'^[0-9]{10,15}$').hasMatch(value)) {
+                  return 'Masukkan nomor WhatsApp yang valid';
+                }
+                return null;
+              },
+            ),
+            const SizedBox(height: 22),
+            SizedBox(
+              height: 52,
+              child: ElevatedButton(
+                onPressed: _simpan,
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: profilBlue,
+                  foregroundColor: Colors.white,
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                ),
+                child: const Text('Simpan Perubahan'),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
