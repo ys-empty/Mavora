@@ -1,17 +1,5 @@
 # MAVORA – Campus Marketplace
 
-\<p align="center">
-&#x20; \<img src="assets/images/mavoralogo.jpeg" width="180" alt="MAVORA Logo">
-\</p>
-
-\<h3 align="center">Campus Marketplace Universitas Maritim Raja Ali Haji\</h3>
-
-\<p align="center">   \<i>One Campus, One Marketplace.\</i> \</p>
-
-\<p align="center">   \<img src="[https://img.shields.io/badge/Platform-Android-brightgreen](https://img.shields.io/badge/Platform-Android-brightgreen)" alt="Platform">   \<img src="[https://img.shields.io/badge/Framework-Flutter-blue](https://img.shields.io/badge/Framework-Flutter-blue)" alt="Flutter">   \<img src="[https://img.shields.io/badge/Language-Dart-blue](https://img.shields.io/badge/Language-Dart-blue)" alt="Dart">   \<img src="[https://img.shields.io/badge/Status-In%20Development-orange](https://img.shields.io/badge/Status-In%20Development-orange)" alt="Status"> \</p>
-
----
-
 ## 📖 Deskripsi Proyek
 
 **MAVORA** merupakan aplikasi marketplace berbasis mobile yang dikembangkan khusus untuk lingkungan mahasiswa Universitas Maritim Raja Ali Haji (UMRAH).
@@ -237,8 +225,3 @@ MAVORA dikembangkan oleh kelompok mahasiswa Universitas Maritim Raja Ali Haji se
 Proyek MAVORA dikembangkan untuk keperluan pembelajaran dan pengembangan aplikasi mobile.
 
 Penggunaan, penggandaan, maupun pengembangan lebih lanjut terhadap source code ini perlu memperhatikan izin dan kesepakatan dari tim pengembang.
-
----
-
-\<p align="center">   \<b>MAVORA\</b>\<br>   One Campus, One Marketplace.   \<br>\<br>   Developed by MAVORA Development Team\<br>   Universitas Maritim Raja Ali Haji © 2026 \</p>
-
