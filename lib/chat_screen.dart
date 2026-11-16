@@ -15,6 +15,10 @@ class ChatData {
     required String product,
     required String productId,
     String? sellerPhoto,
+    String? productImage,
+    String? productPrice,
+    String? productRegion,
+    String? productCondition,
   }) {
     final index = conversations.indexWhere(
       (chat) => chat['productId'] == productId,
@@ -22,6 +26,14 @@ class ChatData {
 
     if (index != -1) {
       final chat = conversations.removeAt(index);
+      chat['name'] = seller;
+      chat['product'] = product;
+      chat['sellerPhoto'] = sellerPhoto ?? chat['sellerPhoto'] ?? '';
+      chat['productImage'] = productImage ?? chat['productImage'] ?? '';
+      chat['productPrice'] = productPrice ?? chat['productPrice'] ?? '';
+      chat['productRegion'] = productRegion ?? chat['productRegion'] ?? '';
+      chat['productCondition'] =
+          productCondition ?? chat['productCondition'] ?? '';
       conversations.insert(0, chat);
       return chat;
     }
@@ -32,6 +44,10 @@ class ChatData {
       'name': seller,
       'product': product,
       'sellerPhoto': sellerPhoto ?? '',
+      'productImage': productImage ?? '',
+      'productPrice': productPrice ?? '',
+      'productRegion': productRegion ?? '',
+      'productCondition': productCondition ?? '',
       'message': 'Mulai percakapan',
       'time': 'Baru',
       'unread': false,
@@ -265,6 +281,20 @@ class ChatConversationPage extends StatefulWidget {
 class _ChatConversationPageState extends State<ChatConversationPage> {
   final TextEditingController messageController = TextEditingController();
   final ScrollController scrollController = ScrollController();
+  final TextEditingController chatSearchController = TextEditingController();
+  final List<GlobalKey> messageKeys = [];
+  bool isSearching = false;
+  List<int> searchMatches = [];
+  int activeMatchIndex = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    // Pesan pembuka disiapkan seperti referensi; pengguna tetap bisa mengubahnya.
+    if (messages.isEmpty) {
+      messageController.text = 'Apakah produk ini masih tersedia?';
+    }
+  }
 
   List<Map<String, dynamic>> get messages =>
       (widget.chat['messages'] as List).cast<Map<String, dynamic>>();
@@ -272,8 +302,77 @@ class _ChatConversationPageState extends State<ChatConversationPage> {
   @override
   void dispose() {
     messageController.dispose();
+    chatSearchController.dispose();
     scrollController.dispose();
     super.dispose();
+  }
+
+
+  void bukaPencarian() {
+    setState(() {
+      isSearching = true;
+      chatSearchController.clear();
+      searchMatches = [];
+      activeMatchIndex = 0;
+    });
+  }
+
+  void tutupPencarian() {
+    setState(() {
+      isSearching = false;
+      chatSearchController.clear();
+      searchMatches = [];
+      activeMatchIndex = 0;
+    });
+  }
+
+  void cariPesan(String keyword) {
+    final q = keyword.trim().toLowerCase();
+    setState(() {
+      searchMatches = q.isEmpty
+          ? []
+          : List<int>.generate(messages.length, (i) => i)
+              .where((i) =>
+                  messages[i]['text'].toString().toLowerCase().contains(q))
+              .toList();
+      activeMatchIndex = 0;
+    });
+    if (searchMatches.isNotEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && searchMatches.isNotEmpty) {
+          _lompatKeHasil(searchMatches.first);
+        }
+      });
+    }
+  }
+
+  void _lompatKeHasil(int messageIndex) {
+    if (messageIndex < 0 || messageIndex >= messageKeys.length) return;
+    final keyContext = messageKeys[messageIndex].currentContext;
+    if (keyContext == null) return;
+    Scrollable.ensureVisible(
+      keyContext,
+      duration: const Duration(milliseconds: 300),
+      curve: Curves.easeInOut,
+      alignment: 0.35,
+    );
+  }
+
+  void hasilSebelumnya() {
+    if (searchMatches.isEmpty) return;
+    setState(() {
+      activeMatchIndex = (activeMatchIndex - 1 + searchMatches.length) %
+          searchMatches.length;
+    });
+    _lompatKeHasil(searchMatches[activeMatchIndex]);
+  }
+
+  void hasilBerikutnya() {
+    if (searchMatches.isEmpty) return;
+    setState(() {
+      activeMatchIndex = (activeMatchIndex + 1) % searchMatches.length;
+    });
+    _lompatKeHasil(searchMatches[activeMatchIndex]);
   }
 
   void kirimPesan() {
@@ -309,6 +408,214 @@ class _ChatConversationPageState extends State<ChatConversationPage> {
     return '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}';
   }
 
+  Widget _buildWelcomePanel() {
+    return SingleChildScrollView(
+      padding: const EdgeInsets.fromLTRB(20, 28, 20, 20),
+      child: Column(
+        children: [
+          const SizedBox(height: 12),
+          Container(
+            width: 104,
+            height: 104,
+            decoration: BoxDecoration(
+              color: Colors.white,
+              shape: BoxShape.circle,
+              border: Border.all(color: chatBlue.withOpacity(0.12)),
+            ),
+            child: const Icon(
+              Icons.chat_bubble_outline_rounded,
+              size: 55,
+              color: chatBlue,
+            ),
+          ),
+          const SizedBox(height: 22),
+          const Text(
+            'Mulai Percakapan',
+            textAlign: TextAlign.center,
+            style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+          ),
+          const SizedBox(height: 9),
+          const Text(
+            'Kirim pesan pertama untuk memulai\npercakapan dengan penjual.',
+            textAlign: TextAlign.center,
+            style: TextStyle(color: Colors.black54, fontSize: 13, height: 1.5),
+          ),
+          const SizedBox(height: 24),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(15),
+            decoration: BoxDecoration(
+              color: const Color(0xFFFFFCF7),
+              borderRadius: BorderRadius.circular(18),
+              border: Border.all(color: const Color(0xFFE7DCCB)),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Container(
+                      width: 34,
+                      height: 34,
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFF1E9DF),
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: const Icon(Icons.info_outline, color: Color(0xFF76513E)),
+                    ),
+                    const SizedBox(width: 10),
+                    const Expanded(
+                      child: Text(
+                        'Batasan Chat MAVORA',
+                        style: TextStyle(
+                          color: Color(0xFF76513E),
+                          fontWeight: FontWeight.bold,
+                          fontSize: 13,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                const Text(
+                  'Mohon maaf, saat ini chat MAVORA hanya mendukung komunikasi berbasis teks. Pengiriman foto, video, pesan suara, telepon, dan fitur panggilan belum tersedia.',
+                  style: TextStyle(color: Colors.black54, fontSize: 11, height: 1.5),
+                ),
+                const SizedBox(height: 12),
+                _buildSafetyTip(
+                  Icons.storefront_outlined,
+                  'Pastikan informasi, harga, dan kondisi barang sudah sesuai dengan Detail Produk.',
+                ),
+                const SizedBox(height: 8),
+                _buildSafetyTip(
+                  Icons.chat_bubble_outline,
+                  'Untuk mengirim foto, video, atau melakukan panggilan, lanjutkan melalui WhatsApp.',
+                ),
+                const SizedBox(height: 8),
+                _buildSafetyTip(
+                  Icons.shield_outlined,
+                  'Periksa kembali nomor tujuan. Jangan pernah memberikan OTP, PIN, password, atau kode keamanan.',
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSafetyTip(IconData icon, String text) {
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Icon(icon, size: 15, color: const Color(0xFF76513E)),
+        const SizedBox(width: 9),
+        Expanded(
+          child: Text(
+            text,
+            style: const TextStyle(fontSize: 10.5, height: 1.4, color: Colors.black87),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildProductCard() {
+    final imagePath = (widget.chat['productImage'] ?? '').toString();
+    final hasImage = imagePath.isNotEmpty && File(imagePath).existsSync();
+    final productName = (widget.chat['product'] ?? 'Produk').toString();
+    final productPrice = (widget.chat['productPrice'] ?? '').toString();
+    final productCondition =
+        (widget.chat['productCondition'] ?? '').toString();
+    final productRegion = (widget.chat['productRegion'] ?? '').toString();
+
+    return Container(
+      margin: const EdgeInsets.fromLTRB(12, 10, 12, 8),
+      padding: const EdgeInsets.all(9),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(17),
+        border: Border.all(color: Colors.grey.shade200),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withOpacity(0.04),
+            blurRadius: 8,
+            offset: const Offset(0, 2),
+          ),
+        ],
+      ),
+      child: Row(
+        children: [
+          ClipRRect(
+            borderRadius: BorderRadius.circular(11),
+            child: SizedBox(
+              width: 58,
+              height: 58,
+              child: hasImage
+                  ? Image.file(File(imagePath), fit: BoxFit.cover)
+                  : Container(
+                      color: chatLightBlue,
+                      child: const Icon(
+                        Icons.shopping_bag_outlined,
+                        color: chatBlue,
+                        size: 28,
+                      ),
+                    ),
+            ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'TANYA PRODUK',
+                  style: TextStyle(
+                    color: chatBlue,
+                    fontSize: 9,
+                    fontWeight: FontWeight.bold,
+                    letterSpacing: 0.4,
+                  ),
+                ),
+                const SizedBox(height: 3),
+                Text(
+                  productName,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                if (productPrice.isNotEmpty)
+                  Text(
+                    productPrice,
+                    style: const TextStyle(
+                      color: Color(0xFFC94E24),
+                      fontSize: 12,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                if (productCondition.isNotEmpty || productRegion.isNotEmpty)
+                  Text(
+                    [productCondition, productRegion]
+                        .where((value) => value.isNotEmpty)
+                        .join(' • '),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      color: Colors.grey,
+                      fontSize: 9,
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final foto = widget.chat['sellerPhoto'].toString();
@@ -316,80 +623,143 @@ class _ChatConversationPageState extends State<ChatConversationPage> {
     return Scaffold(
       backgroundColor: chatBackground,
       appBar: AppBar(
-        backgroundColor: Colors.white,
-        surfaceTintColor: Colors.white,
-        elevation: 1,
+        backgroundColor: chatBlue,
+        foregroundColor: Colors.white,
+        surfaceTintColor: chatBlue,
+        elevation: 0,
         leading: IconButton(
-          icon: const Icon(Icons.arrow_back, color: chatBlue),
+          icon: const Icon(Icons.arrow_back, color: Colors.white),
           onPressed: () => Navigator.pop(context),
         ),
-        title: Row(
-          children: [
-            CircleAvatar(
-              radius: 20,
-              backgroundColor: chatLightBlue,
-              backgroundImage: foto.isNotEmpty && File(foto).existsSync()
-                  ? FileImage(File(foto))
-                  : null,
-              child: foto.isEmpty || !File(foto).existsSync()
-                  ? const Icon(Icons.store, color: chatBlue)
-                  : null,
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+        title: isSearching
+            ? TextField(
+                controller: chatSearchController,
+                autofocus: true,
+                onChanged: cariPesan,
+                style: const TextStyle(color: Colors.white, fontSize: 15),
+                cursorColor: Colors.white,
+                decoration: InputDecoration(
+                  hintText: 'Cari di percakapan...',
+                  hintStyle: const TextStyle(color: Colors.white70, fontSize: 14),
+                  border: InputBorder.none,
+                  isDense: true,
+                ),
+              )
+            : Row(
                 children: [
-                  Text(
-                    widget.chat['name'].toString(),
-                    style: const TextStyle(
-                      fontSize: 15,
-                      color: Colors.black87,
-                      fontWeight: FontWeight.bold,
+                  CircleAvatar(
+                    radius: 19,
+                    backgroundColor: Colors.white,
+                    backgroundImage: foto.isNotEmpty && File(foto).existsSync()
+                        ? FileImage(File(foto))
+                        : null,
+                    child: foto.isEmpty || !File(foto).existsSync()
+                        ? const Icon(Icons.store, color: chatBlue, size: 21)
+                        : null,
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          widget.chat['name'].toString(),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontSize: 14,
+                            color: Colors.white,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                        Text(
+                          widget.chat['product'].toString(),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 10, color: Colors.white70),
+                        ),
+                      ],
                     ),
                   ),
-                  Text(
-                    widget.chat['product'].toString(),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontSize: 11, color: chatBlue),
+                ],
+              ),
+        actions: [
+          if (isSearching) ...[
+            if (chatSearchController.text.isNotEmpty)
+              IconButton(
+                tooltip: 'Hapus pencarian',
+                icon: const Icon(Icons.close),
+                onPressed: () {
+                  chatSearchController.clear();
+                  cariPesan('');
+                },
+              ),
+            IconButton(
+              tooltip: 'Tutup pencarian',
+              icon: const Icon(Icons.check),
+              onPressed: tutupPencarian,
+            ),
+          ] else
+            IconButton(
+              tooltip: 'Cari di percakapan',
+              icon: const Icon(Icons.search, color: Colors.white),
+              onPressed: bukaPencarian,
+            ),
+        ],
+      ),
+      body: Column(
+        children: [
+          if (isSearching && chatSearchController.text.trim().isNotEmpty)
+            Container(
+              width: double.infinity,
+              color: chatLightBlue,
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      searchMatches.isEmpty
+                          ? 'Pesan tidak ditemukan'
+                          : '${activeMatchIndex + 1} dari ${searchMatches.length} hasil',
+                      style: const TextStyle(fontSize: 12, color: Colors.black87),
+                    ),
+                  ),
+                  IconButton(
+                    visualDensity: VisualDensity.compact,
+                    tooltip: 'Hasil sebelumnya',
+                    onPressed: searchMatches.isEmpty ? null : hasilSebelumnya,
+                    icon: const Icon(Icons.keyboard_arrow_up),
+                  ),
+                  IconButton(
+                    visualDensity: VisualDensity.compact,
+                    tooltip: 'Hasil berikutnya',
+                    onPressed: searchMatches.isEmpty ? null : hasilBerikutnya,
+                    icon: const Icon(Icons.keyboard_arrow_down),
                   ),
                 ],
               ),
             ),
-          ],
-        ),
-      ),
-      body: Column(
-        children: [
-          Container(
-            width: double.infinity,
-            padding: const EdgeInsets.all(13),
-            color: chatLightBlue.withOpacity(0.55),
-            child: Text(
-              'Percakapan mengenai ${widget.chat['product']}',
-              textAlign: TextAlign.center,
-              style: const TextStyle(fontSize: 11, color: Colors.black54),
-            ),
-          ),
           Expanded(
             child: messages.isEmpty
-                ? const Center(
-                    child: Text(
-                      'Belum ada pesan.\nMulai percakapan sekarang!',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(color: Colors.grey, height: 1.6),
-                    ),
-                  )
+                ? _buildWelcomePanel()
                 : ListView.builder(
                     controller: scrollController,
                     padding: const EdgeInsets.all(15),
                     itemCount: messages.length,
                     itemBuilder: (context, index) {
+                      while (messageKeys.length < messages.length) {
+                        messageKeys.add(GlobalKey());
+                      }
                       final message = messages[index];
                       final isMe = message['isMe'] == true;
+                      final isMatch = searchMatches.contains(index);
+                      final isActiveMatch = searchMatches.isNotEmpty &&
+                          searchMatches[activeMatchIndex] == index;
 
-                      return Align(
+                      return Container(
+                        key: messageKeys[index],
+                        child: Align(
                         alignment: isMe
                             ? Alignment.centerRight
                             : Alignment.centerLeft,
@@ -403,7 +773,11 @@ class _ChatConversationPageState extends State<ChatConversationPage> {
                             vertical: 11,
                           ),
                           decoration: BoxDecoration(
-                            color: isMe ? chatBlue : Colors.white,
+                            color: isActiveMatch
+                                ? const Color(0xFFFFE59A)
+                                : (isMatch
+                                    ? const Color(0xFFFFF3CD)
+                                    : (isMe ? chatBlue : Colors.white)),
                             borderRadius: BorderRadius.circular(16),
                           ),
                           child: Column(
@@ -412,7 +786,7 @@ class _ChatConversationPageState extends State<ChatConversationPage> {
                               Text(
                                 message['text'].toString(),
                                 style: TextStyle(
-                                  color: isMe ? Colors.white : Colors.black87,
+                                  color: (isMatch) ? Colors.black87 : (isMe ? Colors.white : Colors.black87),
                                   fontSize: 14,
                                 ),
                               ),
@@ -427,10 +801,12 @@ class _ChatConversationPageState extends State<ChatConversationPage> {
                             ],
                           ),
                         ),
+                      ),
                       );
                     },
                   ),
           ),
+          if (messages.isEmpty) _buildProductCard(),
           Container(
             padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
             color: Colors.white,
