@@ -1,0 +1,746 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:supabase_flutter/supabase_flutter.dart';
+
+import '../core/mavora_supabase.dart';
+
+/// Akses data marketplace Mavora.
+/// Semua operasi berjalan sebagai pengguna yang sedang login sehingga RLS
+/// tetap menjadi lapisan otorisasi utama.
+class MavoraDataService {
+  SupabaseClient get _client => MavoraSupabase.client;
+
+  String get currentUserId => userId;
+
+  String get userId {
+    final id = _client.auth.currentUser?.id;
+    if (id == null) throw AuthException('Sesi login tidak ditemukan.');
+    return id;
+  }
+
+  static const String bucket = 'mavora-public';
+
+  String _publicUrl(String? path) {
+    if (path == null || path.trim().isEmpty) return '';
+    if (path.startsWith('http://') || path.startsWith('https://')) return path;
+    return _client.storage.from(bucket).getPublicUrl(path);
+  }
+
+  String _mimeType(String path) {
+    final lower = path.toLowerCase();
+    if (lower.endsWith('.png')) return 'image/png';
+    if (lower.endsWith('.webp')) return 'image/webp';
+    return 'image/jpeg';
+  }
+
+  String _filename(String path) {
+    final leaf = path.split(RegExp(r'[/\\]')).last;
+    final cleaned = leaf.replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_');
+    return cleaned.isEmpty ? 'image_${DateTime.now().microsecondsSinceEpoch}.jpg' : cleaned;
+  }
+
+  String _rupiah(dynamic value) {
+    final amount = (value as num?)?.round() ?? 0;
+    final digits = amount.toString();
+    final formatted = digits.replaceAllMapped(
+      RegExp(r'\B(?=(\d{3})+(?!\d))'),
+      (_) => '.',
+    );
+    return 'Rp$formatted';
+  }
+
+  String _conditionLabel(String value) {
+    switch (value) {
+      case 'baru': return 'Baru';
+      case 'bekas': return 'Bekas';
+      case 'bekas_seperti_baru': return 'Bekas Seperti Baru';
+      case 'bekas_kondisi_baik': return 'Bekas Kondisi Baik';
+      case 'bekas_mulus': return 'Bekas Mulus';
+      case 'tidak_memiliki_kondisi': return 'Tidak Memiliki Kondisi';
+      default: return value;
+    }
+  }
+
+  String _conditionValue(String value) {
+    switch (value.toLowerCase().trim()) {
+      case 'baru': return 'baru';
+      case 'bekas': return 'bekas';
+      case 'bekas seperti baru': return 'bekas_seperti_baru';
+      case 'bekas kondisi baik': return 'bekas_kondisi_baik';
+      case 'bekas mulus': return 'bekas_mulus';
+      case 'tidak memiliki kondisi': return 'tidak_memiliki_kondisi';
+      default: return 'bekas';
+    }
+  }
+
+  String _regionValue(String value) {
+    switch (value.toLowerCase().trim()) {
+      case 'dompak': return 'dompak';
+      case 'senggarang': return 'senggarang';
+      case 'di rumah':
+      case 'dirumah': return 'dirumah';
+      default: return 'dompak';
+    }
+  }
+
+  String _regionLabel(String value) {
+    switch (value) {
+      case 'dompak': return 'Dompak';
+      case 'senggarang': return 'Senggarang';
+      case 'dirumah': return 'Di Rumah';
+      default: return value;
+    }
+  }
+
+  String _statusLabel(String productStatus, String moderationStatus) {
+    if (moderationStatus == 'menunggu') return 'Menunggu Moderasi';
+    if (moderationStatus == 'ditolak') return 'Ditolak';
+    switch (productStatus) {
+      case 'tersedia': return 'Tersedia';
+      case 'terjual': return 'Terjual';
+      case 'nonaktif': return 'Nonaktif';
+      default: return productStatus;
+    }
+  }
+
+  Future<Map<String, dynamic>> loadAccountBundle() async {
+    final uid = userId;
+    final results = await Future.wait([
+      _client.from('mahasiswa').select().eq('id', uid).maybeSingle(),
+      _client.from('profil_pengguna').select().eq('id_mahasiswa', uid).maybeSingle(),
+      _client.from('toko').select().eq('id_mahasiswa', uid).maybeSingle(),
+    ]);
+
+    final student = results[0] ?? <String, dynamic>{};
+    final profile = results[1] ?? <String, dynamic>{};
+    final shop = results[2] ?? <String, dynamic>{};
+    return {
+      'student': student,
+      'profile': profile,
+      'shop': shop,
+      'sellerProfile': shop.isEmpty ? null : {
+        'idToko': shop['id_toko'],
+        'namaToko': shop['nama_toko'] ?? '',
+        'bio': shop['bio'] ?? '',
+        'whatsapp': shop['nomor_whatsapp'] ?? '',
+        'alamat': shop['alamat'] ?? '',
+        'fotoToko': _publicUrl(shop['foto_toko_path']?.toString()),
+        'fotoTokoPath': shop['foto_toko_path'],
+        'latitude': shop['latitude'],
+        'longitude': shop['longitude'],
+        'username': profile['username'] ?? '',
+      },
+      'profileData': {
+        'nama': student['nama'] ?? '',
+        'nim': student['nim'] ?? '',
+        'email': student['email'] ?? '',
+        'whatsapp': student['nomor_whatsapp'] ?? '',
+        'username': profile['username'] ?? '',
+        'bio': profile['bio'] ?? '',
+        'fotoProfilPath': profile['foto_profil_path'] ?? '',
+        'fotoProfil': _publicUrl(profile['foto_profil_path']?.toString()),
+        'bergabung': student['dibuat_pada'],
+      },
+    };
+  }
+
+  Future<List<Map<String, dynamic>>> loadCategories() async {
+    final rows = await _client
+        .from('kategori')
+        .select('id_kategori,nama_kategori,slug,urutan')
+        .eq('status', 'aktif')
+        .order('urutan');
+    return List<Map<String, dynamic>>.from(rows);
+  }
+
+  Future<List<Map<String, dynamic>>> _loadImages(List<String> productIds) async {
+    if (productIds.isEmpty) return [];
+    final rows = await _client
+        .from('gambar_produk')
+        .select('id_produk,storage_path,urutan')
+        .inFilter('id_produk', productIds)
+        .order('urutan');
+    return List<Map<String, dynamic>>.from(rows);
+  }
+
+  Map<String, List<Map<String, dynamic>>> _groupImages(List<Map<String, dynamic>> rows) {
+    final grouped = <String, List<Map<String, dynamic>>>{};
+    for (final row in rows) {
+      final key = row['id_produk'].toString();
+      grouped.putIfAbsent(key, () => []).add(row);
+    }
+    return grouped;
+  }
+
+  Map<String, dynamic> _mapProduct(
+    Map<String, dynamic> row,
+    List<Map<String, dynamic>> imageRows, {
+    Map<String, dynamic>? sellerFallback,
+  }) {
+    final paths = imageRows.map((e) => e['storage_path'].toString()).toList();
+    final id = row['id_produk'].toString();
+    final category = row['nama_kategori'] ?? row['category_name'] ?? 'Lainnya';
+    final moderation = (row['status_moderasi'] ?? 'disetujui').toString();
+    final productStatus = (row['status_produk'] ?? 'tersedia').toString();
+    final storePhoto = row['foto_toko_path']?.toString() ??
+        sellerFallback?['fotoTokoPath']?.toString() ?? '';
+    final profilePhoto = row['foto_profil_path']?.toString() ?? '';
+    return {
+      'id': id,
+      'id_produk': id,
+      'id_mahasiswa': row['id_mahasiswa'],
+      'id_kategori': row['id_kategori'],
+      'name': row['nama_produk'] ?? '',
+      'price': _rupiah(row['harga']),
+      'priceValue': (row['harga'] as num?)?.toDouble() ?? 0,
+      'category': category,
+      'condition': _conditionLabel((row['kondisi'] ?? '').toString()),
+      'region': _regionLabel((row['lokasi_cod'] ?? '').toString()),
+      'description': row['deskripsi'] ?? '',
+      'seller': row['nama_toko'] ?? row['nama_penjual'] ?? sellerFallback?['namaToko'] ?? 'Mahasiswa UMRAH',
+      'sellerUsername': row['username_penjual'] ?? sellerFallback?['username'] ?? '',
+      'sellerBio': row['bio_penjual'] ?? sellerFallback?['bio'] ?? '',
+      'sellerWhatsapp': row['whatsapp_penjual'] ?? sellerFallback?['whatsapp'] ?? '',
+      'sellerAddress': row['alamat_toko'] ?? sellerFallback?['alamat'] ?? '',
+      'sellerPhoto': _publicUrl(storePhoto.isNotEmpty ? storePhoto : profilePhoto),
+      'sellerLatitude': row['latitude_toko'] ?? sellerFallback?['latitude'],
+      'sellerLongitude': row['longitude_toko'] ?? sellerFallback?['longitude'],
+      'images': paths.map(_publicUrl).toList(),
+      'imagePaths': paths,
+      'views': row['jumlah_dilihat'] ?? 0,
+      'status': _statusLabel(productStatus, moderation),
+      'status_produk': productStatus,
+      'status_moderasi': moderation,
+      'createdAt': row['dibuat_pada'],
+    };
+  }
+
+  Future<List<Map<String, dynamic>>> loadCatalogProducts() async {
+    final rows = await _client
+        .from('view_katalog_produk')
+        .select()
+        .order('dibuat_pada', ascending: false);
+    final products = List<Map<String, dynamic>>.from(rows);
+    final ids = products.map((p) => p['id_produk'].toString()).toList();
+    final grouped = _groupImages(await _loadImages(ids));
+    return products.map((p) => _mapProduct(
+      p,
+      grouped[p['id_produk'].toString()] ?? const [],
+    )).toList();
+  }
+
+  Future<List<Map<String, dynamic>>> loadMyProducts({Map<String, dynamic>? sellerFallback}) async {
+    final rows = await _client
+        .from('produk')
+        .select()
+        .eq('id_mahasiswa', userId)
+        .order('dibuat_pada', ascending: false);
+    final products = List<Map<String, dynamic>>.from(rows);
+    if (products.isEmpty) return [];
+    final ids = products.map((p) => p['id_produk'].toString()).toList();
+    final categoryIds = products.map((p) => p['id_kategori'].toString()).toSet().toList();
+    final categories = await _client
+        .from('kategori')
+        .select('id_kategori,nama_kategori')
+        .inFilter('id_kategori', categoryIds);
+    final categoryMap = {
+      for (final c in List<Map<String, dynamic>>.from(categories))
+        c['id_kategori'].toString(): c['nama_kategori'].toString(),
+    };
+    final grouped = _groupImages(await _loadImages(ids));
+    return products.map((p) {
+      final row = <String, dynamic>{
+        ...p,
+        'nama_kategori': categoryMap[p['id_kategori'].toString()] ?? 'Lainnya',
+      };
+      return _mapProduct(row, grouped[p['id_produk'].toString()] ?? const [], sellerFallback: sellerFallback);
+    }).toList();
+  }
+
+  Future<int> incrementProductView(String productId) async {
+    final result = await _client.rpc(
+      'increment_mavora_product_view',
+      params: {'p_id_produk': productId},
+    );
+    return (result as num?)?.toInt() ?? 0;
+  }
+
+  Future<Map<String, int>> loadSocialCounts() async {
+    final result = await _client.rpc('get_mavora_social_counts');
+    final row = result is List && result.isNotEmpty
+        ? Map<String, dynamic>.from(result.first as Map)
+        : <String, dynamic>{};
+    return {
+      'pengikut': (row['jumlah_pengikut'] as num?)?.toInt() ?? 0,
+      'mengikuti': (row['jumlah_mengikuti'] as num?)?.toInt() ?? 0,
+    };
+  }
+
+  Future<Set<String>> loadFavoriteIds() async {
+    final rows = await _client
+        .from('favorit')
+        .select('id_produk')
+        .eq('id_mahasiswa', userId);
+    return List<Map<String, dynamic>>.from(rows)
+        .map((r) => r['id_produk'].toString()).toSet();
+  }
+
+  Future<void> setFavorite(String productId, bool favorite) async {
+    if (favorite) {
+      await _client.from('favorit').insert({
+        'id_mahasiswa': userId,
+        'id_produk': productId,
+      });
+    } else {
+      await _client.from('favorit')
+          .delete()
+          .eq('id_mahasiswa', userId)
+          .eq('id_produk', productId);
+    }
+  }
+
+  Future<String> _uploadImage(File file, String folder) async {
+    final bytes = await file.readAsBytes();
+    if (bytes.length > 5 * 1024 * 1024) {
+      throw const FormatException('Ukuran foto melebihi batas 5 MB. Pilih foto yang lebih kecil.');
+    }
+    final name = '${DateTime.now().microsecondsSinceEpoch}_${_filename(file.path)}';
+    final path = '$userId/$folder/$name';
+    await _client.storage.from(bucket).uploadBinary(
+      path,
+      bytes,
+      fileOptions: FileOptions(contentType: _mimeType(file.path), upsert: false),
+    );
+    return path;
+  }
+
+  double _parsePrice(dynamic value) {
+    final digits = value.toString().replaceAll(RegExp(r'[^0-9]'), '');
+    final parsed = double.tryParse(digits);
+    if (parsed == null || parsed <= 0) throw const FormatException('Harga produk tidak valid.');
+    return parsed;
+  }
+
+  Future<Map<String, dynamic>> createProduct(
+    Map<String, dynamic> form,
+    List<File> images,
+  ) async {
+    if (images.isEmpty || images.length > 5) {
+      throw const FormatException('Produk harus memiliki 1 sampai 5 foto.');
+    }
+    final category = await _client.from('kategori')
+        .select('id_kategori').eq('nama_kategori', form['category'].toString()).single();
+    final created = await _client.from('produk').insert({
+      'id_mahasiswa': userId,
+      'id_kategori': category['id_kategori'],
+      'nama_produk': form['name'].toString().trim(),
+      'deskripsi': form['description'].toString().trim(),
+      'harga': _parsePrice(form['price']),
+      'stok': 1,
+      'kondisi': _conditionValue(form['condition'].toString()),
+      'lokasi_cod': _regionValue(form['region'].toString()),
+    }).select('id_produk').single();
+
+    final productId = created['id_produk'].toString();
+    final uploaded = <String>[];
+    try {
+      for (var i = 0; i < images.length; i++) {
+        uploaded.add(await _uploadImage(images[i], 'produk/$productId'));
+      }
+      await _client.from('gambar_produk').insert([
+        for (var i = 0; i < uploaded.length; i++) {
+          'id_produk': productId,
+          'storage_path': uploaded[i],
+          'urutan': i + 1,
+        }
+      ]);
+    } catch (_) {
+      if (uploaded.isNotEmpty) {
+        try { await _client.storage.from(bucket).remove(uploaded); } catch (_) {}
+      }
+      // Jangan biarkan produk tanpa foto tampil pada katalog setelah upload gagal.
+      try {
+        await _client.from('produk').update({'status_produk': 'nonaktif'})
+            .eq('id_produk', productId);
+      } catch (_) {}
+      rethrow;
+    }
+    final account = await loadAccountBundle();
+    return (await loadMyProducts(
+      sellerFallback: account['sellerProfile'] as Map<String, dynamic>?,
+    )).firstWhere((p) => p['id'] == productId);
+  }
+
+  Future<Map<String, dynamic>> updateProduct(
+    Map<String, dynamic> product,
+    List<String> selectedImages,
+  ) async {
+    final id = product['id'].toString();
+    if (selectedImages.isEmpty || selectedImages.length > 5) {
+      throw const FormatException('Produk harus memiliki 1 sampai 5 foto.');
+    }
+    final category = await _client.from('kategori')
+        .select('id_kategori').eq('nama_kategori', product['category'].toString()).single();
+    await _client.from('produk').update({
+      'id_kategori': category['id_kategori'],
+      'nama_produk': product['name'].toString().trim(),
+      'deskripsi': product['description'].toString().trim(),
+      'harga': _parsePrice(product['price']),
+      'kondisi': _conditionValue(product['condition'].toString()),
+      'lokasi_cod': _regionValue(product['region'].toString()),
+      'status_produk': product['status'] == 'Terjual'
+          ? 'terjual'
+          : (product['status'] == 'Nonaktif' ? 'nonaktif' : 'tersedia'),
+      'diperbarui_pada': DateTime.now().toUtc().toIso8601String(),
+    }).eq('id_produk', id);
+
+    final retainedPaths = <String>[];
+    final newFiles = <File>[];
+    final oldPaths = List<String>.from(product['imagePaths'] as List? ?? const []);
+    final oldUrls = List<String>.from(product['images'] as List? ?? const []);
+    for (final item in selectedImages) {
+      final oldIndex = oldUrls.indexOf(item);
+      if (oldIndex >= 0 && oldIndex < oldPaths.length) {
+        retainedPaths.add(oldPaths[oldIndex]);
+      } else if (!item.startsWith('http://') && !item.startsWith('https://')) {
+        newFiles.add(File(item));
+      }
+    }
+    final uploaded = <String>[];
+    for (final file in newFiles) {
+      final bytes = await file.readAsBytes();
+      if (bytes.length > 5 * 1024 * 1024) {
+        throw const FormatException('Ukuran foto melebihi batas 5 MB. Pilih foto yang lebih kecil.');
+      }
+      final name = '${DateTime.now().microsecondsSinceEpoch}_${_filename(file.path)}';
+      final path = '$userId/produk/$id/$name';
+      await _client.storage.from(bucket).uploadBinary(
+        path,
+        bytes,
+        fileOptions: FileOptions(contentType: _mimeType(file.path), upsert: false),
+      );
+      uploaded.add(path);
+    }
+    final finalPaths = [...retainedPaths, ...uploaded];
+    try {
+      await _client.from('gambar_produk').delete().eq('id_produk', id);
+      await _client.from('gambar_produk').insert([
+        for (var i = 0; i < finalPaths.length; i++) {
+          'id_produk': id,
+          'storage_path': finalPaths[i],
+          'urutan': i + 1,
+        }
+      ]);
+    } catch (_) {
+      // Pulihkan relasi foto lama jika penggantian metadata gagal.
+      try {
+        await _client.from('gambar_produk').delete().eq('id_produk', id);
+        if (oldPaths.isNotEmpty) {
+          await _client.from('gambar_produk').insert([
+            for (var i = 0; i < oldPaths.length; i++) {
+              'id_produk': id,
+              'storage_path': oldPaths[i],
+              'urutan': i + 1,
+            }
+          ]);
+        }
+      } catch (_) {}
+      if (uploaded.isNotEmpty) {
+        try { await _client.storage.from(bucket).remove(uploaded); } catch (_) {}
+      }
+      rethrow;
+    }
+    final removed = oldPaths.where((path) => !retainedPaths.contains(path)).toList();
+    if (removed.isNotEmpty) {
+      try { await _client.storage.from(bucket).remove(removed); } catch (_) {}
+    }
+    final account = await loadAccountBundle();
+    return (await loadMyProducts(
+      sellerFallback: account['sellerProfile'] as Map<String, dynamic>?,
+    )).firstWhere((p) => p['id'] == id);
+  }
+
+  Future<Map<String, dynamic>> saveShopProfile(Map<String, dynamic> form) async {
+    final current = form['fotoTokoPath']?.toString() ?? '';
+    String? photoPath = current.isEmpty ? null : current;
+    final localPhoto = form['fotoToko']?.toString() ?? '';
+    var newlyUploadedPhoto = '';
+    if (localPhoto.isNotEmpty && !localPhoto.startsWith('http')) {
+      newlyUploadedPhoto = await _uploadImage(File(localPhoto), 'toko');
+      photoPath = newlyUploadedPhoto;
+    }
+    final accountProfile = await _client.from('profil_pengguna')
+        .select('username').eq('id_mahasiswa', userId).single();
+    final values = <String, dynamic>{
+      'nama_toko': form['namaToko'].toString().trim(),
+      'bio': (form['bio'] ?? '').toString().trim(),
+      'nomor_whatsapp': form['whatsapp'].toString().replaceAll(RegExp(r'[^0-9]'), ''),
+      'alamat': form['alamat'].toString().trim(),
+      'latitude': form['latitude'],
+      'longitude': form['longitude'],
+      'foto_toko_path': photoPath,
+    };
+    final existingShop = await _client.from('toko').select('id_toko')
+        .eq('id_mahasiswa', userId).maybeSingle();
+    late final Map<String, dynamic> row;
+    try {
+      row = existingShop == null
+          ? await _client.from('toko').insert({
+              'id_mahasiswa': userId,
+              ...values,
+            }).select().single()
+          : await _client.from('toko').update({
+              ...values,
+              'diperbarui_pada': DateTime.now().toUtc().toIso8601String(),
+            }).eq('id_mahasiswa', userId).select().single();
+    } catch (_) {
+      if (newlyUploadedPhoto.isNotEmpty) {
+        try { await _client.storage.from(bucket).remove([newlyUploadedPhoto]); } catch (_) {}
+      }
+      rethrow;
+    }
+    if (current.isNotEmpty && current != row['foto_toko_path']?.toString()) {
+      try { await _client.storage.from(bucket).remove([current]); } catch (_) {}
+    }
+    return {
+      'idToko': row['id_toko'],
+      'namaToko': row['nama_toko'],
+      'bio': row['bio'] ?? '',
+      'whatsapp': row['nomor_whatsapp'],
+      'alamat': row['alamat'],
+      'fotoToko': _publicUrl(row['foto_toko_path']?.toString()),
+      'fotoTokoPath': row['foto_toko_path'] ?? '',
+      'latitude': row['latitude'],
+      'longitude': row['longitude'],
+      'username': form['username'] ?? accountProfile['username'] ?? '',
+    };
+  }
+
+  Future<Map<String, dynamic>> savePersonalProfile(Map<String, dynamic> form) async {
+    final photoLocal = form['fotoPath']?.toString() ?? '';
+    String? photoPath = form['fotoProfilPath']?.toString();
+    if (photoPath != null && photoPath.isEmpty) photoPath = null;
+    if (photoLocal.isNotEmpty && !photoLocal.startsWith('http')) {
+      photoPath = await _uploadImage(File(photoLocal), 'profil');
+    }
+    final name = form['nama'].toString().trim();
+    final whatsapp = form['whatsapp']?.toString().replaceAll(RegExp(r'[^0-9]'), '') ?? '';
+    try {
+      await _client.from('mahasiswa').update({
+        'nama': name,
+        'nomor_whatsapp': whatsapp.isEmpty ? null : whatsapp,
+        'diperbarui_pada': DateTime.now().toUtc().toIso8601String(),
+      }).eq('id', userId);
+      await _client.from('profil_pengguna').update({
+        'username': form['username'].toString().trim(),
+        'nama_tampilan': name,
+        'bio': (form['bio'] ?? '').toString().trim(),
+        'foto_profil_path': photoPath,
+        'diperbarui_pada': DateTime.now().toUtc().toIso8601String(),
+      }).eq('id_mahasiswa', userId);
+    } catch (_) {
+      final newPhoto = photoPath ?? '';
+      final oldPhoto = form['fotoProfilPath']?.toString() ?? '';
+      if (newPhoto.isNotEmpty && newPhoto != oldPhoto) {
+        try { await _client.storage.from(bucket).remove([newPhoto]); } catch (_) {}
+      }
+      rethrow;
+    }
+    final oldPhoto = form['fotoProfilPath']?.toString() ?? '';
+    if (oldPhoto.isNotEmpty && oldPhoto != photoPath) {
+      try { await _client.storage.from(bucket).remove([oldPhoto]); } catch (_) {}
+    }
+    return {
+      ...form,
+      'fotoProfilPath': photoPath ?? '',
+      'fotoProfil': _publicUrl(photoPath),
+    };
+  }
+
+  Future<void> createProductReport({
+    required String productId,
+    required String reason,
+    String? details,
+  }) async {
+    await _client.from('laporan_produk').insert({
+      'id_pelapor': userId,
+      'id_produk': productId,
+      'alasan': reason,
+      'keterangan': (details ?? '').trim().isEmpty ? null : details!.trim(),
+    });
+  }
+
+  Future<void> submitAppRating(int rating) async {
+    if (rating < 1 || rating > 5) throw const FormatException('Rating harus 1 sampai 5.');
+    final existing = await _client.from('ulasan_aplikasi').select('id_mahasiswa')
+        .eq('id_mahasiswa', userId).maybeSingle();
+    if (existing == null) {
+      await _client.from('ulasan_aplikasi').insert({
+        'id_mahasiswa': userId,
+        'rating': rating,
+      });
+    } else {
+      await _client.from('ulasan_aplikasi').update({
+        'rating': rating,
+        'diperbarui_pada': DateTime.now().toUtc().toIso8601String(),
+      }).eq('id_mahasiswa', userId);
+    }
+  }
+
+  Future<Map<int, int>> loadSellerRatingCounts() async {
+    final row = await _client.from('view_rating_penjual').select()
+        .eq('id_penjual', userId).maybeSingle();
+    return {
+      5: (row?['rating_5'] as num?)?.toInt() ?? 0,
+      4: (row?['rating_4'] as num?)?.toInt() ?? 0,
+      3: (row?['rating_3'] as num?)?.toInt() ?? 0,
+      2: (row?['rating_2'] as num?)?.toInt() ?? 0,
+      1: (row?['rating_1'] as num?)?.toInt() ?? 0,
+    };
+  }
+
+  Future<List<Map<String, dynamic>>> loadNotifications() async {
+    final rows = await _client.from('notifikasi').select()
+        .eq('id_mahasiswa', userId).order('dibuat_pada', ascending: false);
+    return List<Map<String, dynamic>>.from(rows);
+  }
+
+  Stream<List<Map<String, dynamic>>> streamNotifications() {
+    return _client.from('notifikasi').stream(primaryKey: ['id_notifikasi'])
+        .eq('id_mahasiswa', userId).order('dibuat_pada', ascending: false);
+  }
+
+  Future<void> markNotificationRead(String id) async {
+    await _client.from('notifikasi').update({
+      'dibaca_pada': DateTime.now().toUtc().toIso8601String(),
+    }).eq('id_notifikasi', id).eq('id_mahasiswa', userId);
+  }
+
+  Future<Map<String, dynamic>> openOrCreateConversation(Map<String, dynamic> product) async {
+    final productId = product['id'].toString();
+    final sellerId = product['id_mahasiswa'].toString();
+    if (sellerId == userId) throw const FormatException('Kamu tidak dapat mengirim pesan kepada diri sendiri.');
+    final existing = await _client.from('percakapan').select()
+        .eq('id_produk', productId)
+        .eq('id_pembeli', userId)
+        .eq('id_penjual', sellerId)
+        .maybeSingle();
+    final row = existing ?? await _client.from('percakapan').insert({
+      'id_produk': productId,
+      'id_pembeli': userId,
+      'id_penjual': sellerId,
+    }).select().single();
+    return {
+      'id': row['id_percakapan'].toString(),
+      'id_percakapan': row['id_percakapan'].toString(),
+      'id_produk': productId,
+      'sellerId': sellerId,
+      'buyerId': userId,
+      'name': product['seller'] ?? 'Penjual MAVORA',
+      'product': product['name'] ?? 'Produk',
+      'productImage': (product['images'] as List? ?? const []).isNotEmpty
+          ? product['images'][0].toString() : '',
+      'productPrice': product['price'] ?? '',
+      'productRegion': product['region'] ?? '',
+      'productCondition': product['condition'] ?? '',
+      'sellerPhoto': product['sellerPhoto'] ?? '',
+      'message': row['pesan_terakhir'] ?? 'Mulai percakapan',
+      'time': row['pesan_terakhir_pada'] ?? 'Baru',
+      'unread': false,
+    };
+  }
+
+  /// Stream perubahan daftar percakapan milik pengguna yang sedang login.
+  /// Kebijakan RLS pada tabel percakapan membatasi baris ke peserta terkait.
+  /// Pemanggil menggunakan perubahan ini sebagai pemicu untuk memuat ulang
+  /// ringkasan percakapan beserta profil peserta dan informasi produknya.
+  Stream<List<Map<String, dynamic>>> streamConversationChanges() {
+    return _client
+        .from('percakapan')
+        .stream(primaryKey: ['id_percakapan'])
+        .order('diperbarui_pada', ascending: false);
+  }
+
+  Future<List<Map<String, dynamic>>> loadConversations() async {
+    final rows = await _client.from('percakapan').select()
+        .or('id_pembeli.eq.$userId,id_penjual.eq.$userId')
+        .order('diperbarui_pada', ascending: false);
+    final conversations = List<Map<String, dynamic>>.from(rows);
+    if (conversations.isEmpty) return [];
+    final productIds = conversations.map((r) => r['id_produk'].toString()).toSet().toList();
+    final products = await _client.from('view_katalog_produk').select()
+        .inFilter('id_produk', productIds);
+    final productMap = {for (final p in List<Map<String, dynamic>>.from(products)) p['id_produk'].toString(): p};
+    final conversationIds = conversations.map((r) => r['id_percakapan'].toString()).toList();
+    final participantIds = conversations.map((r) =>
+      (r['id_pembeli'].toString() == userId ? r['id_penjual'] : r['id_pembeli']).toString()
+    ).toSet().toList();
+    final unreadRows = await _client.from('pesan')
+        .select('id_percakapan,id_pengirim,dibaca_pada')
+        .inFilter('id_percakapan', conversationIds)
+        .neq('id_pengirim', userId)
+        .isFilter('dibaca_pada', null);
+    final unreadCounts = <String, int>{};
+    for (final message in List<Map<String, dynamic>>.from(unreadRows)) {
+      final key = message['id_percakapan'].toString();
+      unreadCounts[key] = (unreadCounts[key] ?? 0) + 1;
+    }
+    final participantRows = participantIds.isEmpty
+        ? <Map<String, dynamic>>[]
+        : List<Map<String, dynamic>>.from(await _client
+            .from('view_profil_penjual').select()
+            .inFilter('id_mahasiswa', participantIds));
+    final participantMap = {
+      for (final p in participantRows) p['id_mahasiswa'].toString(): p,
+    };
+    return conversations.map((r) {
+      final product = productMap[r['id_produk'].toString()] ?? <String, dynamic>{};
+      final isBuyer = r['id_pembeli'].toString() == userId;
+      final otherId = (isBuyer ? r['id_penjual'] : r['id_pembeli']).toString();
+      final other = participantMap[otherId] ?? <String, dynamic>{};
+      return {
+        'id': r['id_percakapan'].toString(),
+        'id_percakapan': r['id_percakapan'].toString(),
+        'id_produk': r['id_produk'].toString(),
+        'sellerId': r['id_penjual'].toString(),
+        'buyerId': r['id_pembeli'].toString(),
+        'name': isBuyer
+            ? (product['nama_toko'] ?? product['nama_penjual'] ?? other['nama_tampilan'] ?? 'Penjual')
+            : (other['nama_tampilan'] ?? other['username'] ?? 'Pembeli'),
+        'product': product['nama_produk'] ?? 'Produk tidak tersedia lagi',
+        'sellerPhoto': isBuyer
+            ? _publicUrl(product['foto_toko_path']?.toString() ?? product['foto_profil_path']?.toString())
+            : _publicUrl(other['foto_profil_path']?.toString()),
+        'productImage': _publicUrl(product['foto_utama']?.toString()),
+        'message': r['pesan_terakhir'] ?? 'Mulai percakapan',
+        'time': r['pesan_terakhir_pada'] ?? '',
+        'unread': (unreadCounts[r['id_percakapan'].toString()] ?? 0) > 0,
+        'unreadCount': unreadCounts[r['id_percakapan'].toString()] ?? 0,
+      };
+    }).toList();
+  }
+
+  Stream<List<Map<String, dynamic>>> streamMessages(String conversationId) {
+    return _client.from('pesan').stream(primaryKey: ['id_pesan'])
+        .eq('id_percakapan', conversationId).order('dibuat_pada');
+  }
+
+  Future<void> sendMessage(String conversationId, String message) async {
+    final text = message.trim();
+    if (text.isEmpty) return;
+    await _client.from('pesan').insert({
+      'id_percakapan': conversationId,
+      'id_pengirim': userId,
+      'isi_pesan': text,
+    });
+  }
+
+  Future<void> markConversationRead(String conversationId) async {
+    await _client.from('pesan').update({
+      'dibaca_pada': DateTime.now().toUtc().toIso8601String(),
+    }).eq('id_percakapan', conversationId)
+        .neq('id_pengirim', userId)
+        .isFilter('dibaca_pada', null);
+  }
+}

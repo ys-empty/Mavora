@@ -1,68 +1,13 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
-import 'dart:io';
+import 'services/mavora_data_service.dart';
+import 'core/mavora_image.dart';
 
 const Color chatBlue = Color(0xFF0875E8);
 const Color chatLightBlue = Color(0xFFDCEEFF);
 const Color chatBackground = Color(0xFFF7FAFE);
-
-// Penyimpanan Chat Sementara
-class ChatData {
-  static final List<Map<String, dynamic>> conversations = [];
-
-  static Map<String, dynamic> bukaAtauBuatChat({
-    required String seller,
-    required String product,
-    required String productId,
-    String? sellerPhoto,
-    String? productImage,
-    String? productPrice,
-    String? productRegion,
-    String? productCondition,
-  }) {
-    final index = conversations.indexWhere(
-      (chat) => chat['productId'] == productId,
-    );
-
-    if (index != -1) {
-      final chat = conversations.removeAt(index);
-      chat['name'] = seller;
-      chat['product'] = product;
-      chat['sellerPhoto'] = sellerPhoto ?? chat['sellerPhoto'] ?? '';
-      chat['productImage'] = productImage ?? chat['productImage'] ?? '';
-      chat['productPrice'] = productPrice ?? chat['productPrice'] ?? '';
-      chat['productRegion'] = productRegion ?? chat['productRegion'] ?? '';
-      chat['productCondition'] =
-          productCondition ?? chat['productCondition'] ?? '';
-      conversations.insert(0, chat);
-      return chat;
-    }
-
-    final chat = <String, dynamic>{
-      'id': DateTime.now().microsecondsSinceEpoch.toString(),
-      'productId': productId,
-      'name': seller,
-      'product': product,
-      'sellerPhoto': sellerPhoto ?? '',
-      'productImage': productImage ?? '',
-      'productPrice': productPrice ?? '',
-      'productRegion': productRegion ?? '',
-      'productCondition': productCondition ?? '',
-      'message': 'Mulai percakapan',
-      'time': 'Baru',
-      'unread': false,
-      'messages': <Map<String, dynamic>>[],
-    };
-
-    conversations.insert(0, chat);
-    return chat;
-  }
-
-  static void perbaruiChat(Map<String, dynamic> chat) {
-    conversations.remove(chat);
-    conversations.insert(0, chat);
-  }
-}
 
 // HALAMAN DAFTAR CHAT
 class ChatScreen extends StatefulWidget {
@@ -74,9 +19,61 @@ class ChatScreen extends StatefulWidget {
 
 class _ChatScreenState extends State<ChatScreen> {
   final TextEditingController searchController = TextEditingController();
+  final MavoraDataService dataService = MavoraDataService();
+  List<Map<String, dynamic>> _conversations = [];
+  StreamSubscription<List<Map<String, dynamic>>>? _conversationSubscription;
+  bool _loading = true;
+  bool _refreshInProgress = false;
+  bool _refreshPending = false;
+  String? _loadError;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadConversations();
+    _conversationSubscription = dataService.streamConversationChanges().listen(
+      (_) => _loadConversations(),
+      onError: (Object error) {
+        // Daftar chat tetap bisa digunakan melalui pemuatan awal/manual refresh
+        // walaupun koneksi Realtime sedang terputus.
+        debugPrint('MAVORA conversation realtime error: $error');
+      },
+    );
+  }
+
+  Future<void> _loadConversations() async {
+    if (_refreshInProgress) {
+      _refreshPending = true;
+      return;
+    }
+
+    _refreshInProgress = true;
+    try {
+      final rows = await dataService.loadConversations();
+      if (!mounted) return;
+      setState(() {
+        _conversations = rows;
+        _loading = false;
+        _loadError = null;
+      });
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _loadError = error.toString();
+      });
+    } finally {
+      _refreshInProgress = false;
+      if (mounted && _refreshPending) {
+        _refreshPending = false;
+        _loadConversations();
+      }
+    }
+  }
 
   @override
   void dispose() {
+    _conversationSubscription?.cancel();
     searchController.dispose();
     super.dispose();
   }
@@ -87,14 +84,14 @@ class _ChatScreenState extends State<ChatScreen> {
       MaterialPageRoute(builder: (_) => ChatConversationPage(chat: chat)),
     );
 
-    if (mounted) setState(() {});
+    if (mounted) _loadConversations();
   }
 
   @override
   Widget build(BuildContext context) {
     final keyword = searchController.text.toLowerCase();
 
-    final filteredChats = ChatData.conversations.where((chat) {
+    final filteredChats = _conversations.where((chat) {
       return chat['name'].toString().toLowerCase().contains(keyword) ||
           chat['product'].toString().toLowerCase().contains(keyword) ||
           chat['message'].toString().toLowerCase().contains(keyword);
@@ -138,7 +135,30 @@ class _ChatScreenState extends State<ChatScreen> {
             ),
           ),
           Expanded(
-            child: filteredChats.isEmpty
+            child: _loading
+                ? const Center(child: CircularProgressIndicator())
+                : _loadError != null
+                    ? Center(
+                        child: Padding(
+                          padding: const EdgeInsets.all(24),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                'Gagal memuat pesan: $_loadError',
+                                textAlign: TextAlign.center,
+                              ),
+                              const SizedBox(height: 12),
+                              OutlinedButton.icon(
+                                onPressed: _loadConversations,
+                                icon: const Icon(Icons.refresh),
+                                label: const Text('Coba lagi'),
+                              ),
+                            ],
+                          ),
+                        ),
+                      )
+                    : filteredChats.isEmpty
                 ? _buildEmptyState(keyword.isNotEmpty)
                 : ListView.separated(
                     padding: const EdgeInsets.all(16),
@@ -201,10 +221,20 @@ class _ChatScreenState extends State<ChatScreen> {
     );
   }
 
+  String _formatChatTime(dynamic value) {
+    final date = DateTime.tryParse(value?.toString() ?? '')?.toLocal();
+    if (date == null) return value?.toString() ?? '';
+    final now = DateTime.now();
+    if (date.year == now.year && date.month == now.month && date.day == now.day) {
+      return '${date.hour.toString().padLeft(2, '0')}:${date.minute.toString().padLeft(2, '0')}';
+    }
+    return '${date.day.toString().padLeft(2, '0')}/${date.month.toString().padLeft(2, '0')}';
+  }
+
   Widget _buildChatItem(Map<String, dynamic> chat) {
-    final messages = chat['messages'] as List;
     final unread = chat['unread'] == true;
-    final foto = chat['sellerPhoto'].toString();
+    final foto = (chat['sellerPhoto'] ?? '').toString();
+    final preview = (chat['message'] ?? 'Mulai percakapan').toString();
 
     return InkWell(
       onTap: () => bukaPercakapan(chat),
@@ -216,10 +246,8 @@ class _ChatScreenState extends State<ChatScreen> {
             CircleAvatar(
               radius: 27,
               backgroundColor: chatLightBlue,
-              backgroundImage: foto.isNotEmpty && File(foto).existsSync()
-                  ? FileImage(File(foto))
-                  : null,
-              child: foto.isEmpty || !File(foto).existsSync()
+              backgroundImage: foto.isNotEmpty ? mavoraImageProvider(foto) : null,
+              child: foto.isEmpty
                   ? const Icon(Icons.store, color: chatBlue, size: 29)
                   : null,
             ),
@@ -242,9 +270,7 @@ class _ChatScreenState extends State<ChatScreen> {
                   ),
                   const SizedBox(height: 4),
                   Text(
-                    messages.isEmpty
-                        ? 'Mulai percakapan'
-                        : chat['message'].toString(),
+                    preview,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
@@ -258,7 +284,7 @@ class _ChatScreenState extends State<ChatScreen> {
             ),
             const SizedBox(width: 8),
             Text(
-              chat['time'].toString(),
+              _formatChatTime(chat['time']),
               style: const TextStyle(fontSize: 10, color: Colors.grey),
             ),
           ],
@@ -283,6 +309,9 @@ class _ChatConversationPageState extends State<ChatConversationPage> {
   final ScrollController scrollController = ScrollController();
   final TextEditingController chatSearchController = TextEditingController();
   final List<GlobalKey> messageKeys = [];
+  final MavoraDataService dataService = MavoraDataService();
+  final List<Map<String, dynamic>> _messages = [];
+  StreamSubscription<List<Map<String, dynamic>>>? _messageSubscription;
   bool isSearching = false;
   List<int> searchMatches = [];
   int activeMatchIndex = 0;
@@ -290,17 +319,58 @@ class _ChatConversationPageState extends State<ChatConversationPage> {
   @override
   void initState() {
     super.initState();
-    // Pesan pembuka disiapkan seperti referensi; pengguna tetap bisa mengubahnya.
-    if (messages.isEmpty) {
-      messageController.text = 'Apakah produk ini masih tersedia?';
-    }
+    final conversationId = widget.chat['id'].toString();
+    _messageSubscription = dataService.streamMessages(conversationId).listen(
+      (rows) {
+        final mapped = rows.map((row) {
+          final timestamp = DateTime.tryParse(row['dibuat_pada']?.toString() ?? '')?.toLocal();
+          final time = timestamp == null
+              ? ''
+              : '${timestamp.hour.toString().padLeft(2, '0')}:${timestamp.minute.toString().padLeft(2, '0')}';
+          return <String, dynamic>{
+            'id': row['id_pesan'],
+            'text': row['isi_pesan'] ?? '',
+            'isMe': row['id_pengirim']?.toString() == dataService.currentUserId,
+            'time': time,
+            'dibacaPada': row['dibaca_pada'],
+            'pengirim': row['id_pengirim'],
+          };
+        }).toList();
+        if (!mounted) return;
+        setState(() {
+          _messages
+            ..clear()
+            ..addAll(mapped);
+          if (mapped.isNotEmpty) {
+            widget.chat['message'] = mapped.last['text'];
+            if (messageController.text == 'Apakah produk ini masih tersedia?') {
+              messageController.clear();
+            }
+          } else if (messageController.text.isEmpty) {
+            messageController.text = 'Apakah produk ini masih tersedia?';
+          }
+        });
+        if (rows.any((row) =>
+            row['id_pengirim']?.toString() != dataService.currentUserId &&
+            row['dibaca_pada'] == null)) {
+          dataService.markConversationRead(conversationId).catchError((_) {});
+        }
+      },
+      onError: (Object error) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('Gagal memuat pesan: $error')),
+          );
+        }
+      },
+    );
   }
 
-  List<Map<String, dynamic>> get messages =>
-      (widget.chat['messages'] as List).cast<Map<String, dynamic>>();
+  List<Map<String, dynamic>> get messages => _messages;
 
   @override
   void dispose() {
+    _messageSubscription?.cancel();
     messageController.dispose();
     chatSearchController.dispose();
     scrollController.dispose();
@@ -375,38 +445,21 @@ class _ChatConversationPageState extends State<ChatConversationPage> {
     _lompatKeHasil(searchMatches[activeMatchIndex]);
   }
 
-  void kirimPesan() {
+  Future<void> kirimPesan() async {
     final isi = messageController.text.trim();
-
     if (isi.isEmpty) return;
-
-    setState(() {
-      messages.add({'text': isi, 'isMe': true, 'time': _waktuSekarang()});
-
-      widget.chat['message'] = isi;
-      widget.chat['time'] = _waktuSekarang();
-      widget.chat['unread'] = false;
-
-      ChatData.perbaruiChat(widget.chat);
-    });
-
     messageController.clear();
-
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (scrollController.hasClients) {
-        scrollController.animateTo(
-          scrollController.position.maxScrollExtent,
-          duration: const Duration(milliseconds: 250),
-          curve: Curves.easeOut,
-        );
-      }
-    });
+    try {
+      await dataService.sendMessage(widget.chat['id'].toString(), isi);
+    } catch (error) {
+      if (!mounted) return;
+      messageController.text = isi;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Pesan gagal dikirim: $error')),
+      );
+    }
   }
 
-  String _waktuSekarang() {
-    final now = DateTime.now();
-    return '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}';
-  }
 
   Widget _buildWelcomePanel() {
     return SingleChildScrollView(
@@ -522,7 +575,7 @@ class _ChatConversationPageState extends State<ChatConversationPage> {
 
   Widget _buildProductCard() {
     final imagePath = (widget.chat['productImage'] ?? '').toString();
-    final hasImage = imagePath.isNotEmpty && File(imagePath).existsSync();
+    final hasImage = imagePath.isNotEmpty;
     final productName = (widget.chat['product'] ?? 'Produk').toString();
     final productPrice = (widget.chat['productPrice'] ?? '').toString();
     final productCondition =
@@ -552,7 +605,7 @@ class _ChatConversationPageState extends State<ChatConversationPage> {
               width: 58,
               height: 58,
               child: hasImage
-                  ? Image.file(File(imagePath), fit: BoxFit.cover)
+                  ? Image(image: mavoraImageProvider(imagePath), fit: BoxFit.cover)
                   : Container(
                       color: chatLightBlue,
                       child: const Icon(
@@ -650,10 +703,8 @@ class _ChatConversationPageState extends State<ChatConversationPage> {
                   CircleAvatar(
                     radius: 19,
                     backgroundColor: Colors.white,
-                    backgroundImage: foto.isNotEmpty && File(foto).existsSync()
-                        ? FileImage(File(foto))
-                        : null,
-                    child: foto.isEmpty || !File(foto).existsSync()
+                    backgroundImage: foto.isNotEmpty ? mavoraImageProvider(foto) : null,
+                    child: foto.isEmpty
                         ? const Icon(Icons.store, color: chatBlue, size: 21)
                         : null,
                   ),

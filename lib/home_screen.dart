@@ -1,4 +1,4 @@
-import 'dart:io';
+import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -11,6 +11,8 @@ import 'jual_produk_screen.dart';
 import 'profil_toko_screen.dart';
 import 'chat_screen.dart';
 import 'profil_saya_screen.dart';
+import 'services/mavora_data_service.dart';
+import 'core/mavora_image.dart';
 
 const Color homeBlue = Color(0xFF0875E8);
 const Color homeLightBlue = Color(0xFFDCEEFF);
@@ -26,6 +28,67 @@ class HomeScreen extends StatefulWidget {
 }
 
 class _HomeScreenState extends State<HomeScreen> {
+  final MavoraDataService dataService = MavoraDataService();
+  bool loadingRemoteData = true;
+  bool _remoteLoadInProgress = false;
+  Map<String, dynamic> profileData = {};
+
+  @override
+  void initState() {
+    super.initState();
+    _loadRemoteData();
+  }
+
+  Future<void> _loadRemoteData() async {
+    if (_remoteLoadInProgress) return;
+    _remoteLoadInProgress = true;
+    if (mounted && !loadingRemoteData) {
+      setState(() => loadingRemoteData = true);
+    }
+    try {
+      final bundle = await dataService.loadAccountBundle();
+      final remoteCategories = await dataService.loadCategories();
+      final catalog = await dataService.loadCatalogProducts();
+      final own = await dataService.loadMyProducts(
+        sellerFallback: bundle['sellerProfile'] as Map<String, dynamic>?,
+      );
+      final favorites = await dataService.loadFavoriteIds();
+      for (final product in [...catalog, ...own]) {
+        product['icon'] = categoryIcons[product['category']] ?? Icons.shopping_bag;
+        product['color'] = homeLightBlue;
+      }
+      if (!mounted) return;
+      setState(() {
+        products
+          ..clear()
+          ..addAll(catalog);
+        myProducts
+          ..clear()
+          ..addAll(own);
+        if (remoteCategories.isNotEmpty) {
+          categories = remoteCategories
+              .map((row) => row['nama_kategori'].toString())
+              .toList();
+        }
+        favoriteProducts
+          ..clear()
+          ..addAll(favorites);
+        sellerProfile = bundle['sellerProfile'] as Map<String, dynamic>?;
+        profileComplete = sellerProfile != null;
+        profileData = Map<String, dynamic>.from(bundle['profileData'] as Map);
+        loadingRemoteData = false;
+      });
+    } catch (error) {
+      if (!mounted) return;
+      setState(() => loadingRemoteData = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Gagal memuat data Mavora: $error')),
+      );
+    } finally {
+      _remoteLoadInProgress = false;
+    }
+  }
+
   int selectedIndex = 0;
   String selectedCategory = 'Semua';
   String? selectedRegion;
@@ -36,10 +99,7 @@ class _HomeScreenState extends State<HomeScreen> {
   void tambahProduk(Map<String, dynamic> product) {
     setState(() {
       myProducts.insert(0, product);
-      products.insert(0, product);
-      selectedIndex = 0;
-      selectedCategory = 'Semua';
-      selectedRegion = null;
+      selectedIndex = 4;
     });
   }
 
@@ -48,7 +108,7 @@ class _HomeScreenState extends State<HomeScreen> {
   final Set<String> favoriteProducts = {};
   String? selectedMoreCategory;
 
-  final List<String> categories = [
+  List<String> categories = [
     'Elektronik',
     'Fashion',
     'Kecantikan',
@@ -80,116 +140,7 @@ class _HomeScreenState extends State<HomeScreen> {
     'Lainnya': Icons.more_horiz,
   };
 
-  final List<Map<String, dynamic>> products = [
-    {
-      'name': 'Headphone Bluetooth',
-      'price': 'Rp85.000',
-      'category': 'Elektronik',
-      'icon': Icons.headphones,
-      'color': const Color(0xFFE1EFFF),
-      'region': 'Dompak',
-      'condition': 'Baru',
-      'description': 'Headphone Bluetooth dengan suara jernih.',
-      'seller': 'Mahasiswa UMRAH',
-      'status': 'Tersedia',
-    },
-    {
-      'name': 'Tas Kuliah',
-      'price': 'Rp65.000',
-      'category': 'Fashion',
-      'icon': Icons.shopping_bag,
-      'color': const Color(0xFFFFE9E9),
-      'region': 'Senggarang',
-      'condition': 'Bekas Kondisi Baik',
-      'description': 'Tas kuliah dengan ruang penyimpanan luas.',
-      'seller': 'Mahasiswa UMRAH',
-      'status': 'Tersedia',
-    },
-    {
-      'name': 'Buku Catatan',
-      'price': 'Rp15.000',
-      'category': 'Buku & Alat Tulis',
-      'icon': Icons.menu_book,
-      'color': const Color(0xFFFFF0D9),
-      'region': 'Dompak',
-      'condition': 'Baru',
-      'description': 'Buku catatan untuk kebutuhan perkuliahan.',
-      'seller': 'Mahasiswa UMRAH',
-      'status': 'Tersedia',
-    },
-    {
-      'name': 'Botol Minum',
-      'price': 'Rp25.000',
-      'category': 'Perlengkapan Kuliah',
-      'icon': Icons.water_drop,
-      'color': const Color(0xFFE3F6ED),
-      'region': 'Senggarang',
-      'condition': 'Baru',
-      'description': 'Botol minum praktis untuk dibawa ke kampus.',
-      'seller': 'Mahasiswa UMRAH',
-      'status': 'Tersedia',
-    },
-    {
-      'name': 'Kaos Polos',
-      'price': 'Rp40.000',
-      'category': 'Fashion',
-      'icon': Icons.checkroom,
-      'color': const Color(0xFFF0E9FF),
-      'region': 'Dompak',
-      'condition': 'Baru',
-      'description': 'Kaos polos nyaman untuk aktivitas sehari-hari.',
-      'seller': 'Mahasiswa UMRAH',
-      'status': 'Tersedia',
-    },
-    {
-      'name': 'Snack Box',
-      'price': 'Rp12.000',
-      'category': 'Makanan & Minuman',
-      'icon': Icons.fastfood,
-      'color': const Color(0xFFFFEBD9),
-      'region': 'Senggarang',
-      'condition': 'Baru',
-      'description': 'Snack box untuk teman belajar dan berkegiatan.',
-      'seller': 'Mahasiswa UMRAH',
-      'status': 'Tersedia',
-    },
-    {
-      'name': 'Jasa Desain Poster',
-      'price': 'Rp25.000',
-      'category': 'Jasa',
-      'icon': Icons.design_services,
-      'color': const Color(0xFFEDE7F6),
-      'region': 'Dompak',
-      'condition': 'Tidak Memiliki Kondisi',
-      'description': 'Jasa pembuatan desain poster sesuai kebutuhan.',
-      'seller': 'Mahasiswa UMRAH',
-      'status': 'Tersedia',
-    },
-    {
-      'name': 'Kost Dekat Kampus',
-      'price': 'Rp750.000',
-      'category': 'Sewa Rumah & Kost',
-      'icon': Icons.house,
-      'color': const Color(0xFFE0F2F1),
-      'region': 'Senggarang',
-      'condition': 'Tidak Memiliki Kondisi',
-      'description': 'Informasi kost dekat lingkungan kampus.',
-      'seller': 'Mahasiswa UMRAH',
-      'status': 'Tersedia',
-    },
-    {
-      'name': 'Sepatu Olahraga',
-      'price': 'Rp90.000',
-      'category': 'Olahraga',
-      'icon': Icons.sports,
-      'color': const Color(0xFFFFF3E0),
-      'region': 'Dompak',
-      'condition': 'Bekas',
-      'description': 'Sepatu olahraga dengan kondisi masih baik.',
-      'seller': 'Mahasiswa UMRAH',
-      'status': 'Terjual',
-    },
-  ];
+  final List<Map<String, dynamic>> products = [];
 
   @override
   void dispose() {
@@ -197,20 +148,36 @@ class _HomeScreenState extends State<HomeScreen> {
     super.dispose();
   }
 
-  void toggleFavorite(Map<String, dynamic> product) {
-    final name = product['name'].toString();
-
+  Future<void> toggleFavorite(Map<String, dynamic> product) async {
+    final id = product['id']?.toString() ?? '';
+    if (id.isEmpty) return;
+    final wasFavorite = favoriteProducts.contains(id);
     setState(() {
-      if (favoriteProducts.contains(name)) {
-        favoriteProducts.remove(name);
+      if (wasFavorite) {
+        favoriteProducts.remove(id);
       } else {
-        favoriteProducts.add(name);
+        favoriteProducts.add(id);
       }
     });
+    try {
+      await dataService.setFavorite(id, !wasFavorite);
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        if (wasFavorite) {
+          favoriteProducts.add(id);
+        } else {
+          favoriteProducts.remove(id);
+        }
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Favorit gagal diperbarui: $error')),
+      );
+    }
   }
 
   bool isFavorite(Map<String, dynamic> product) {
-    return favoriteProducts.contains(product['name'].toString());
+    return favoriteProducts.contains(product['id']?.toString() ?? '');
   }
 
   Future<void> bukaHalamanJual() async {
@@ -226,11 +193,20 @@ class _HomeScreenState extends State<HomeScreen> {
 
       if (result == null || !mounted) return;
 
-      setState(() {
-        sellerProfile = result;
-        profileComplete = true;
-        selectedIndex = 2;
-      });
+      try {
+        final saved = await dataService.saveShopProfile(result);
+        if (!mounted) return;
+        setState(() {
+          sellerProfile = saved;
+          profileComplete = true;
+          selectedIndex = 2;
+        });
+      } catch (error) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Gagal menyimpan profil toko: $error')),
+        );
+      }
 
       return;
     }
@@ -393,8 +369,17 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  void bukaDetailProduk(Map<String, dynamic> product) {
-    Navigator.push(
+  void bukaDetailProduk(Map<String, dynamic> product) async {
+    try {
+      if (product['id_mahasiswa']?.toString() != dataService.currentUserId &&
+          product['status_produk'] == 'tersedia') {
+        product['views'] = await dataService.incrementProductView(product['id'].toString());
+      }
+    } catch (error) {
+      debugPrint('MAVORA product view count update failed: $error');
+    }
+    if (!mounted) return;
+    await Navigator.push(
       context,
       MaterialPageRoute(
         builder: (_) => ProductDetailPage(
@@ -403,9 +388,8 @@ class _HomeScreenState extends State<HomeScreen> {
           onToggleFavorite: () => toggleFavorite(product),
         ),
       ),
-    ).then((_) {
-      if (mounted) setState(() {});
-    });
+    );
+    if (mounted) setState(() {});
   }
 
   // Halaman khusus untuk produk yang dimiliki pengguna sendiri
@@ -419,7 +403,10 @@ class _HomeScreenState extends State<HomeScreen> {
             final updated = await Navigator.push<bool>(
               context,
               MaterialPageRoute(
-                builder: (_) => EditSellerProductPage(product: product),
+                builder: (_) => EditSellerProductPage(
+                  product: product,
+                  onSave: dataService.updateProduct,
+                ),
               ),
             );
             if (updated == true && mounted) setState(() {});
@@ -437,12 +424,12 @@ class _HomeScreenState extends State<HomeScreen> {
       buildHome(),
       buildFavoritePage(),
       JualProdukScreen(
-        onProductPosted: (product) {
+        onProductPosted: (product, images) async {
+          final saved = await dataService.createProduct(product, images);
           final profil = sellerProfile ?? {};
-
           final produkDenganPenjual = <String, dynamic>{
-            ...product,
-            'seller': profil['namaToko'] ?? 'Mahasiswa UMRAH',
+            ...saved,
+            'seller': profil['namaToko'] ?? saved['seller'] ?? 'Mahasiswa UMRAH',
             'sellerUsername': profil['username'] ?? '',
             'sellerBio': profil['bio'] ?? '',
             'sellerWhatsapp': profil['whatsapp'] ?? '',
@@ -450,29 +437,34 @@ class _HomeScreenState extends State<HomeScreen> {
             'sellerPhoto': profil['fotoToko'] ?? '',
             'sellerLatitude': profil['latitude'],
             'sellerLongitude': profil['longitude'],
+            'icon': categoryIcons[saved['category']] ?? Icons.shopping_bag,
+            'color': homeLightBlue,
           };
-
-          tambahProduk(produkDenganPenjual);
+          if (mounted) tambahProduk(produkDenganPenjual);
+          return saved;
         },
       ),
       const ChatScreen(),
       ProfilSayaScreen(
         products: myProducts,
         sellerProfile: sellerProfile,
+        profileData: profileData,
         onOpenProduct: bukaDetailProdukSaya,
         onLogout: widget.onLogout,
-        onProfileChanged: (profile) {
-          setState(() {
-            if (profile['sudahPunyaToko'] == true ||
-                profile.containsKey('namaToko')) {
+        onProfileChanged: (profile) async {
+          if (profile.containsKey('namaToko') || profile['sudahPunyaToko'] == true) {
+            final saved = await dataService.saveShopProfile(profile);
+            if (!mounted) return saved;
+            setState(() {
               profileComplete = true;
-              sellerProfile = {
-                ...?sellerProfile,
-                ...profile,
-                'sudahPunyaToko': true,
-              };
-            }
-          });
+              sellerProfile = {...?sellerProfile, ...saved};
+            });
+            return saved;
+          }
+          final saved = await dataService.savePersonalProfile(profile);
+          if (!mounted) return saved;
+          setState(() => profileData = {...profileData, ...saved});
+          return saved;
         },
       ),
     ];
@@ -494,6 +486,9 @@ class _HomeScreenState extends State<HomeScreen> {
             setState(() {
               selectedIndex = index;
             });
+            if (index == 0) {
+              _loadRemoteData();
+            }
           }
         },
         type: BottomNavigationBarType.fixed,
@@ -590,15 +585,19 @@ class _HomeScreenState extends State<HomeScreen> {
 
         const SizedBox(height: 30),
 
-        const Text(
-          'Halo, Mahasiswa! 👋',
-          style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
+        Text(
+          'Halo, ${(profileData['nama'] ?? 'Mahasiswa').toString()}! 👋',
+          style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
         ),
         const SizedBox(height: 6),
         const Text(
           'Temukan kebutuhanmu di satu kampus.',
           style: TextStyle(color: Colors.grey, fontSize: 14),
         ),
+        if (loadingRemoteData) ...[
+          const SizedBox(height: 12),
+          const LinearProgressIndicator(minHeight: 2),
+        ],
 
         const SizedBox(height: 23),
 
@@ -760,6 +759,8 @@ class _HomeScreenState extends State<HomeScreen> {
             Expanded(child: regionButton('Senggarang')),
           ],
         ),
+        const SizedBox(height: 10),
+        Row(children: [Expanded(child: regionButton('Di Rumah'))]),
 
         const SizedBox(height: 28),
 
@@ -1050,8 +1051,8 @@ class _HomeScreenState extends State<HomeScreen> {
                 fit: StackFit.expand,
                 children: [
                   if (images.isNotEmpty)
-                    Image.file(
-                      File(images.first.toString()),
+                    Image(
+                      image: mavoraImageProvider(images.first.toString()),
                       fit: BoxFit.cover,
                       errorBuilder: (_, __, ___) {
                         return Container(
@@ -1437,8 +1438,8 @@ class _RegionProductsPageState extends State<RegionProductsPage> {
                                         width: double.infinity,
                                         height: double.infinity,
                                         child: images.isNotEmpty
-                                            ? Image.file(
-                                                File(images.first.toString()),
+                                            ? Image(
+                                                image: mavoraImageProvider(images.first.toString()),
                                                 fit: BoxFit.cover,
                                                 errorBuilder: (_, __, ___) {
                                                   return Container(
@@ -1564,7 +1565,9 @@ class SellerProductDetailPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final images = product['images'] as List<dynamic>? ?? [];
-    final sold = product['status'] == 'Terjual';
+    final productStatus = (product['status'] ?? 'Tersedia').toString();
+    final sold = productStatus == 'Terjual';
+    final pendingModeration = productStatus == 'Menunggu Moderasi';
     return Scaffold(
       backgroundColor: homeBackground,
       body: Stack(children: [
@@ -1578,7 +1581,7 @@ class SellerProductDetailPage extends StatelessWidget {
                 onPressed: () => Navigator.pop(context)),
             flexibleSpace: FlexibleSpaceBar(
               background: images.isNotEmpty
-                  ? Image.file(File(images.first.toString()),
+                  ? Image(image: mavoraImageProvider(images.first.toString()),
                       fit: BoxFit.cover,
                       errorBuilder: (_, __, ___) => Container(
                           color: homeLightBlue,
@@ -1607,9 +1610,17 @@ class SellerProductDetailPage extends StatelessWidget {
                     const Color(0xFFE9F8EF),
                     Colors.green),
                 _ownerBadge(
-                    sold ? 'Terjual' : 'Tersedia',
-                    sold ? const Color(0xFFFCE8E8) : const Color(0xFFE9F8EF),
-                    sold ? Colors.red : Colors.green),
+                    productStatus,
+                    sold
+                        ? const Color(0xFFFCE8E8)
+                        : pendingModeration
+                            ? const Color(0xFFFFF4D8)
+                            : const Color(0xFFE9F8EF),
+                    sold
+                        ? Colors.red
+                        : pendingModeration
+                            ? Colors.orange.shade800
+                            : Colors.green),
               ]),
               const SizedBox(height: 22),
               Text(product['name']?.toString() ?? 'Produk',
@@ -1715,7 +1726,8 @@ class SellerProductDetailPage extends StatelessWidget {
 // Edit produk penjuak
 class EditSellerProductPage extends StatefulWidget {
   final Map<String, dynamic> product;
-  const EditSellerProductPage({super.key, required this.product});
+  final Future<Map<String, dynamic>> Function(Map<String, dynamic>, List<String>) onSave;
+  const EditSellerProductPage({super.key, required this.product, required this.onSave});
   @override
   State<EditSellerProductPage> createState() => _EditSellerProductPageState();
 }
@@ -1727,7 +1739,8 @@ class _EditSellerProductPageState extends State<EditSellerProductPage> {
   late final TextEditingController descriptionController;
   late List<String> images;
   late String category, condition, region, status;
-  final categories = const [
+  bool isSaving = false;
+  List<String> categories = [
     'Elektronik',
     'Fashion',
     'Kecantikan',
@@ -1759,6 +1772,21 @@ class _EditSellerProductPageState extends State<EditSellerProductPage> {
     condition = p['condition']?.toString() ?? 'Bekas';
     region = p['region']?.toString() ?? 'Dompak';
     status = p['status']?.toString() ?? 'Tersedia';
+    _loadCategories();
+  }
+
+  Future<void> _loadCategories() async {
+    try {
+      final rows = await MavoraDataService().loadCategories();
+      if (!mounted || rows.isEmpty) return;
+      final remote = rows.map((row) => row['nama_kategori'].toString()).toList();
+      setState(() {
+        categories = remote;
+        if (!categories.contains(category)) category = categories.first;
+      });
+    } catch (error) {
+      debugPrint('MAVORA edit product categories failed: $error');
+    }
   }
 
   @override
@@ -1780,22 +1808,42 @@ class _EditSellerProductPageState extends State<EditSellerProductPage> {
     if (picked != null && mounted) setState(() => images.add(picked.path));
   }
 
-  void save() {
+  Future<void> save() async {
+    if (isSaving) return;
     if (nameController.text.trim().isEmpty ||
-        priceController.text.trim().isEmpty) {
+        priceController.text.trim().isEmpty ||
+        images.isEmpty || images.length > 5) {
       ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Nama dan harga produk wajib diisi.')));
+        const SnackBar(content: Text('Nama, harga, dan 1–5 foto produk wajib tersedia.')),
+      );
       return;
     }
-    widget.product['name'] = nameController.text.trim();
-    widget.product['price'] = priceController.text.trim();
-    widget.product['description'] = descriptionController.text.trim();
-    widget.product['images'] = List<String>.from(images);
-    widget.product['category'] = category;
-    widget.product['condition'] = condition;
-    widget.product['region'] = region;
-    widget.product['status'] = status;
-    Navigator.pop(context, true);
+    final updated = <String, dynamic>{
+      ...widget.product,
+      'name': nameController.text.trim(),
+      'price': priceController.text.trim(),
+      'description': descriptionController.text.trim(),
+      'category': category,
+      'condition': condition,
+      'region': region,
+      'status': status,
+    };
+    setState(() => isSaving = true);
+    try {
+      final saved = await widget.onSave(updated, List<String>.from(images));
+      widget.product
+        ..clear()
+        ..addAll(saved);
+      if (mounted) Navigator.pop(context, true);
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Produk gagal diperbarui: $error')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => isSaving = false);
+    }
   }
 
   @override
@@ -1815,7 +1863,7 @@ class _EditSellerProductPageState extends State<EditSellerProductPage> {
                 ]),
             actions: [
               TextButton(
-                  onPressed: save,
+                  onPressed: isSaving ? null : save,
                   child: const Text('Simpan',
                       style: TextStyle(
                           color: Colors.white, fontWeight: FontWeight.bold)))
@@ -1831,7 +1879,7 @@ class _EditSellerProductPageState extends State<EditSellerProductPage> {
                     Stack(children: [
                       ClipRRect(
                           borderRadius: BorderRadius.circular(12),
-                          child: Image.file(File(images[i]),
+                          child: Image(image: mavoraImageProvider(images[i]),
                               width: 130,
                               height: 145,
                               fit: BoxFit.cover,
@@ -1865,8 +1913,10 @@ class _EditSellerProductPageState extends State<EditSellerProductPage> {
               Icons.storefront_outlined,
               Row(children: [
                 Expanded(child: _statusChoice('Tersedia')),
-                const SizedBox(width: 10),
-                Expanded(child: _statusChoice('Terjual'))
+                const SizedBox(width: 8),
+                Expanded(child: _statusChoice('Terjual')),
+                const SizedBox(width: 8),
+                Expanded(child: _statusChoice('Nonaktif')),
               ])),
           _section(
               'Informasi Produk',
@@ -1892,7 +1942,9 @@ class _EditSellerProductPageState extends State<EditSellerProductPage> {
                       'Baru',
                       'Bekas Seperti Baru',
                       'Bekas Kondisi Baik',
-                      'Bekas'
+                      'Bekas Mulus',
+                      'Bekas',
+                      'Tidak Memiliki Kondisi'
                     ],
                     (v) => setState(() => condition = v!))
               ])),
@@ -1903,7 +1955,7 @@ class _EditSellerProductPageState extends State<EditSellerProductPage> {
               _dropdown(
                   'Lokasi COD',
                   region,
-                  const ['Dompak', 'Senggarang', 'Dirumah'],
+                  const ['Dompak', 'Senggarang', 'Di Rumah'],
                   (v) => setState(() => region = v!))),
           _section(
               'Deskripsi',
@@ -1967,29 +2019,28 @@ class _EditSellerProductPageState extends State<EditSellerProductPage> {
           onChanged: changed);
   Widget _statusChoice(String value) {
     final selected = status == value;
+    final accent = value == 'Terjual'
+        ? Colors.red
+        : (value == 'Nonaktif' ? Colors.blueGrey : Colors.green);
+    final tint = value == 'Terjual'
+        ? const Color(0xFFFCE8E8)
+        : (value == 'Nonaktif' ? const Color(0xFFECEFF1) : const Color(0xFFEAF5EC));
+    final icon = value == 'Terjual'
+        ? Icons.lock_outline
+        : (value == 'Nonaktif' ? Icons.pause_circle_outline : Icons.check_circle_outline);
     return OutlinedButton(
         onPressed: () => setState(() => status = value),
         style: OutlinedButton.styleFrom(
-            backgroundColor: selected
-                ? (value == 'Terjual'
-                    ? const Color(0xFFFCE8E8)
-                    : const Color(0xFFEAF5EC))
-                : Colors.white,
-            foregroundColor: selected
-                ? (value == 'Terjual' ? Colors.red : Colors.green)
-                : Colors.black87,
+            backgroundColor: selected ? tint : Colors.white,
+            foregroundColor: selected ? accent : Colors.black87,
             side: BorderSide(
-                color: selected
-                    ? (value == 'Terjual' ? Colors.red : Colors.green)
-                    : Colors.black12,
+                color: selected ? accent : Colors.black12,
                 width: selected ? 2 : 1),
             padding: const EdgeInsets.symmetric(vertical: 18)),
         child: Column(children: [
-          Icon(value == 'Terjual'
-              ? Icons.lock_outline
-              : Icons.check_circle_outline),
+          Icon(icon),
           const SizedBox(height: 5),
-          Text(value, style: const TextStyle(fontWeight: FontWeight.bold))
+          Text(value, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 11))
         ]));
   }
 }
@@ -2122,18 +2173,22 @@ class _ProductDetailPageState extends State<ProductDetailPage> {
     final alasan = hasil['alasan'] ?? '';
     final keterangan = hasil['keterangan'] ?? '';
 
-    // Saat ini laporan belum dikirim ke server karena backend belum terhubung.
-    // Data hasil form diterima di sisi aplikasi dan siap dihubungkan ke backend.
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          keterangan.isEmpty
-              ? 'Laporan diterima di aplikasi: $alasan. Pengiriman ke admin memerlukan backend.'
-              : 'Laporan diterima: $alasan. Pengiriman ke admin memerlukan backend.',
-        ),
-        duration: const Duration(seconds: 4),
-      ),
-    );
+    try {
+      await MavoraDataService().createProductReport(
+        productId: widget.product['id'].toString(),
+        reason: alasan,
+        details: keterangan,
+      );
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Laporan berhasil dikirim kepada moderator.')),
+      );
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Laporan gagal dikirim: $error')),
+      );
+    }
   }
 
   @override
@@ -2171,8 +2226,8 @@ class _ProductDetailPageState extends State<ProductDetailPage> {
                             );
                           }
 
-                          return Image.file(
-                            File(images[index].toString()),
+                          return Image(
+                            image: mavoraImageProvider(images[index].toString()),
                             width: double.infinity,
                             fit: BoxFit.cover,
                             errorBuilder: (_, __, ___) {
@@ -2382,14 +2437,15 @@ class _ProductDetailPageState extends State<ProductDetailPage> {
                       const SizedBox(height: 18),
                       Row(
                         children: [
-                          const CircleAvatar(
+                          CircleAvatar(
                             radius: 27,
                             backgroundColor: homeLightBlue,
-                            child: Icon(
-                              Icons.person,
-                              color: homeBlue,
-                              size: 30,
-                            ),
+                            backgroundImage: (product['sellerPhoto'] ?? '').toString().isNotEmpty
+                                ? mavoraImageProvider(product['sellerPhoto'].toString())
+                                : null,
+                            child: (product['sellerPhoto'] ?? '').toString().isEmpty
+                                ? const Icon(Icons.person, color: homeBlue, size: 30)
+                                : null,
                           ),
                           const SizedBox(width: 13),
                           Expanded(
@@ -2432,35 +2488,23 @@ class _ProductDetailPageState extends State<ProductDetailPage> {
                     child: SizedBox(
                       height: 58,
                       child: ElevatedButton.icon(
-                        onPressed: () {
-                          final productImages =
-                              product['images'] as List<dynamic>? ?? [];
-                          final productImage = productImages.isNotEmpty
-                              ? productImages.first.toString()
-                              : '';
-
-                          final chat = ChatData.bukaAtauBuatChat(
-                            seller: (product['seller'] ?? 'Penjual MAVORA')
-                                .toString(),
-                            product: (product['name'] ?? 'Produk').toString(),
-                            productId:
-                                (product['id'] ?? identityHashCode(product))
-                                    .toString(),
-                            sellerPhoto:
-                                (product['sellerPhoto'] ?? '').toString(),
-                            productImage: productImage,
-                            productPrice: (product['price'] ?? '').toString(),
-                            productRegion: (product['region'] ?? '').toString(),
-                            productCondition:
-                                (product['condition'] ?? '').toString(),
-                          );
-
-                          Navigator.push(
-                            context,
-                            MaterialPageRoute(
-                              builder: (_) => ChatConversationPage(chat: chat),
-                            ),
-                          );
+                        onPressed: () async {
+                          try {
+                            final chat = await MavoraDataService()
+                                .openOrCreateConversation(product);
+                            if (!context.mounted) return;
+                            await Navigator.push(
+                              context,
+                              MaterialPageRoute(
+                                builder: (_) => ChatConversationPage(chat: chat),
+                              ),
+                            );
+                          } catch (error) {
+                            if (!context.mounted) return;
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(content: Text('Chat tidak dapat dibuka: $error')),
+                            );
+                          }
                         },
                         icon: const Icon(Icons.chat_bubble_outline, size: 21),
                         label: const Text('Tanya Produk'),
@@ -2562,27 +2606,6 @@ class _ProductDetailPageState extends State<ProductDetailPage> {
     );
   }
 
-  Widget _detailBadge(String text, Color background, Color foreground) {
-    return Flexible(
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-        decoration: BoxDecoration(
-          color: background,
-          borderRadius: BorderRadius.circular(9),
-        ),
-        child: Text(
-          text,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: TextStyle(
-            color: foreground,
-            fontSize: 11,
-            fontWeight: FontWeight.bold,
-          ),
-        ),
-      ),
-    );
-  }
 }
 
 
@@ -3391,7 +3414,7 @@ class _BrowseProductsPageState extends State<BrowseProductsPage> {
                                   fit: StackFit.expand,
                                   children: [
                                     if (images.isNotEmpty)
-                                      Image.file(File(images.first.toString()),
+                                      Image(image: mavoraImageProvider(images.first.toString()),
                                           fit: BoxFit.cover,
                                           errorBuilder: (_, __, ___) =>
                                               Container(
@@ -3889,8 +3912,8 @@ class _SearchProductsPageState extends State<SearchProductsPage> {
               child: SizedBox(
                 width: double.infinity,
                 child: imagePath != null
-                    ? Image.file(
-                        File(imagePath),
+                    ? Image(
+                        image: mavoraImageProvider(imagePath),
                         fit: BoxFit.cover,
                         errorBuilder: (_, __, ___) =>
                             _searchProductPlaceholder(product),
@@ -4023,9 +4046,41 @@ class _SearchProductsPageState extends State<SearchProductsPage> {
   }
 }
 
-// Notifikasi
-class MavoraNotificationsPage extends StatelessWidget {
+// Notifikasi dari Supabase Realtime.
+class MavoraNotificationsPage extends StatefulWidget {
   const MavoraNotificationsPage({super.key});
+
+  @override
+  State<MavoraNotificationsPage> createState() => _MavoraNotificationsPageState();
+}
+
+class _MavoraNotificationsPageState extends State<MavoraNotificationsPage> {
+  final MavoraDataService dataService = MavoraDataService();
+  late final Stream<List<Map<String, dynamic>>> _notificationsStream;
+
+  @override
+  void initState() {
+    super.initState();
+    _notificationsStream = dataService.streamNotifications();
+  }
+
+  String _formatTime(dynamic value) {
+    final date = DateTime.tryParse(value?.toString() ?? '')?.toLocal();
+    if (date == null) return '';
+    final now = DateTime.now();
+    if (date.year == now.year && date.month == now.month && date.day == now.day) {
+      return '${date.hour.toString().padLeft(2, '0')}:${date.minute.toString().padLeft(2, '0')}';
+    }
+    return '${date.day.toString().padLeft(2, '0')}/${date.month.toString().padLeft(2, '0')}/${date.year}';
+  }
+
+  IconData _iconFor(String type) {
+    final normalized = type.toLowerCase();
+    if (normalized.contains('pesan') || normalized.contains('chat')) return Icons.chat_bubble_outline;
+    if (normalized.contains('produk')) return Icons.inventory_2_outlined;
+    if (normalized.contains('pesanan')) return Icons.receipt_long_outlined;
+    return Icons.notifications_none;
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -4035,36 +4090,98 @@ class MavoraNotificationsPage extends StatelessWidget {
         backgroundColor: Colors.white,
         foregroundColor: Colors.black87,
         elevation: 0,
-        title: const Text('Notifikasi',
-            style: TextStyle(fontWeight: FontWeight.bold)),
+        title: const Text('Notifikasi', style: TextStyle(fontWeight: FontWeight.bold)),
       ),
-      body: Center(
-        child: Padding(
-          padding: const EdgeInsets.all(30),
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Container(
-                width: 86,
-                height: 86,
-                decoration: BoxDecoration(
-                    color: homeLightBlue,
-                    borderRadius: BorderRadius.circular(25)),
-                child: const Icon(Icons.notifications_none,
-                    color: homeBlue, size: 45),
+      body: StreamBuilder<List<Map<String, dynamic>>>(
+        stream: _notificationsStream,
+        builder: (context, snapshot) {
+          if (snapshot.hasError) {
+            return Center(
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: Text('Notifikasi gagal dimuat: ${snapshot.error}', textAlign: TextAlign.center),
               ),
-              const SizedBox(height: 18),
-              const Text('Belum Ada Notifikasi',
-                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-              const SizedBox(height: 8),
-              const Text(
-                'Pemberitahuan aktivitas akun dan produk akan muncul di sini.',
-                textAlign: TextAlign.center,
-                style: TextStyle(color: Colors.grey, height: 1.5),
+            );
+          }
+          if (!snapshot.hasData) return const Center(child: CircularProgressIndicator());
+          final rows = snapshot.data!;
+          if (rows.isEmpty) {
+            return Center(
+              child: Padding(
+                padding: const EdgeInsets.all(30),
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Container(
+                      width: 86,
+                      height: 86,
+                      decoration: BoxDecoration(color: homeLightBlue, borderRadius: BorderRadius.circular(25)),
+                      child: const Icon(Icons.notifications_none, color: homeBlue, size: 45),
+                    ),
+                    const SizedBox(height: 18),
+                    const Text('Belum Ada Notifikasi', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+                    const SizedBox(height: 8),
+                    const Text(
+                      'Pemberitahuan aktivitas akun dan produk akan muncul di sini.',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(color: Colors.grey, height: 1.5),
+                    ),
+                  ],
+                ),
               ),
-            ],
-          ),
-        ),
+            );
+          }
+          return ListView.separated(
+            padding: const EdgeInsets.all(14),
+            itemCount: rows.length,
+            separatorBuilder: (_, __) => const SizedBox(height: 8),
+            itemBuilder: (context, index) {
+              final row = rows[index];
+              final read = row['dibaca_pada'] != null;
+              return Material(
+                color: read ? Colors.white : homeLightBlue.withValues(alpha: 0.55),
+                borderRadius: BorderRadius.circular(16),
+                child: ListTile(
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                  leading: CircleAvatar(
+                    backgroundColor: Colors.white,
+                    child: Icon(_iconFor((row['jenis'] ?? '').toString()), color: homeBlue),
+                  ),
+                  title: Text(
+                    (row['judul'] ?? 'Notifikasi').toString(),
+                    style: TextStyle(fontWeight: read ? FontWeight.w500 : FontWeight.bold),
+                  ),
+                  subtitle: Padding(
+                    padding: const EdgeInsets.only(top: 5),
+                    child: Text((row['isi'] ?? '').toString()),
+                  ),
+                  trailing: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: [
+                      Text(_formatTime(row['dibuat_pada']), style: const TextStyle(fontSize: 10, color: Colors.grey)),
+                      if (!read) const Padding(
+                        padding: EdgeInsets.only(top: 7),
+                        child: CircleAvatar(radius: 4, backgroundColor: homeBlue),
+                      ),
+                    ],
+                  ),
+                  onTap: read ? null : () async {
+                    try {
+                      await dataService.markNotificationRead(row['id_notifikasi'].toString());
+                    } catch (error) {
+                      if (context.mounted) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(content: Text('Notifikasi gagal ditandai dibaca: $error')),
+                        );
+                      }
+                    }
+                  },
+                ),
+              );
+            },
+          );
+        },
       ),
     );
   }

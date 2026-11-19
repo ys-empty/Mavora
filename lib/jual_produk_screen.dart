@@ -5,11 +5,13 @@ import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:image_cropper/image_cropper.dart';
 
+import 'services/mavora_data_service.dart';
+
 const Color jualBlue = Color(0xFF0875E8);
 const Color jualLightBlue = Color(0xFFDCEEFF);
 
 class JualProdukScreen extends StatefulWidget {
-  final ValueChanged<Map<String, dynamic>> onProductPosted;
+  final Future<Map<String, dynamic>> Function(Map<String, dynamic>, List<File>) onProductPosted;
 
   const JualProdukScreen({super.key, required this.onProductPosted});
 
@@ -31,8 +33,10 @@ class _JualProdukScreenState extends State<JualProdukScreen> {
   String? selectedCategory;
   String? selectedCondition;
   String? selectedLocation;
+  bool isSaving = false;
+  bool isLoadingCategories = true;
 
-  final List<String> categories = [
+  List<String> categories = [
     'Elektronik',
     'Fashion',
     'Kecantikan',
@@ -48,11 +52,35 @@ class _JualProdukScreenState extends State<JualProdukScreen> {
     'Lainnya',
   ];
 
+  @override
+  void initState() {
+    super.initState();
+    _loadCategories();
+  }
+
+  Future<void> _loadCategories() async {
+    try {
+      final rows = await MavoraDataService().loadCategories();
+      if (!mounted || rows.isEmpty) return;
+      setState(() {
+        categories = rows.map((row) => row['nama_kategori'].toString()).toList();
+        if (selectedCategory != null && !categories.contains(selectedCategory)) {
+          selectedCategory = null;
+        }
+      });
+    } catch (error) {
+      if (mounted) tampilkanPesan('Kategori belum dapat diperbarui dari server: $error');
+    } finally {
+      if (mounted) setState(() => isLoadingCategories = false);
+    }
+  }
+
   final List<String> conditions = [
     'Baru',
     'Bekas',
     'Bekas Seperti Baru',
     'Bekas Kondisi Baik',
+    'Bekas Mulus',
     'Tidak Memiliki Kondisi',
   ];
 
@@ -156,8 +184,8 @@ class _JualProdukScreenState extends State<JualProdukScreen> {
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(pesan)));
   }
 
-  void postingProduk() {
-  if (!formKey.currentState!.validate()) return;
+  Future<void> postingProduk() async {
+  if (isSaving || !formKey.currentState!.validate()) return;
 
   if (selectedImages.isEmpty) {
     tampilkanPesan('Tambahkan minimal satu foto produk.');
@@ -186,20 +214,29 @@ class _JualProdukScreenState extends State<JualProdukScreen> {
     'color': jualLightBlue,
   };
 
-  widget.onProductPosted(product);
-
-  tampilkanPesan('Produk berhasil diposting!');
-
-  namaController.clear();
-  hargaController.clear();
-  deskripsiController.clear();
-
-  setState(() {
-    selectedImages.clear();
-    selectedCategory = null;
-    selectedCondition = null;
-    selectedLocation = null;
-  });
+  setState(() => isSaving = true);
+  try {
+    final saved = await widget.onProductPosted(product, List<File>.from(selectedImages));
+    if (!mounted) return;
+    tampilkanPesan(
+      saved['status'] == 'Menunggu Moderasi'
+          ? 'Produk tersimpan dan menunggu persetujuan moderator.'
+          : 'Produk berhasil disimpan.',
+    );
+    namaController.clear();
+    hargaController.clear();
+    deskripsiController.clear();
+    setState(() {
+      selectedImages.clear();
+      selectedCategory = null;
+      selectedCondition = null;
+      selectedLocation = null;
+    });
+  } catch (error) {
+    if (mounted) tampilkanPesan('Produk gagal disimpan: $error');
+  } finally {
+    if (mounted) setState(() => isSaving = false);
+  }
 }
 
   @override
@@ -488,7 +525,7 @@ class _JualProdukScreenState extends State<JualProdukScreen> {
 
             label('Kategori Produk *'),
             dropdown(
-              hint: 'Pilih kategori',
+              hint: isLoadingCategories ? 'Memuat kategori...' : 'Pilih kategori',
               icon: Icons.category_outlined,
               value: selectedCategory,
               items: categories,
@@ -522,6 +559,8 @@ class _JualProdukScreenState extends State<JualProdukScreen> {
                 pilihanLokasi('Senggarang'),
               ],
             ),
+            const SizedBox(height: 10),
+            Row(children: [pilihanLokasi('Di Rumah')]),
 
             if (selectedLocation == null)
               const Padding(
@@ -585,7 +624,7 @@ class _JualProdukScreenState extends State<JualProdukScreen> {
             SizedBox(
               height: 55,
               child: ElevatedButton(
-                onPressed: postingProduk,
+                onPressed: isSaving ? null : postingProduk,
                 style: ElevatedButton.styleFrom(
                   backgroundColor: jualBlue,
                   foregroundColor: Colors.white,
@@ -593,9 +632,9 @@ class _JualProdukScreenState extends State<JualProdukScreen> {
                     borderRadius: BorderRadius.circular(15),
                   ),
                 ),
-                child: const Text(
-                  'Posting',
-                  style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
+                child: Text(
+                  isSaving ? 'Menyimpan...' : 'Posting',
+                  style: const TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
                 ),
               ),
             ),
