@@ -7,6 +7,7 @@ import 'package:geocoding/geocoding.dart';
 import 'package:latlong2/latlong.dart';
 
 import 'pilih_lokasi_screen.dart';
+import 'core/mavora_image.dart';
 
 const Color profilBlue = Color(0xFF0875E8);
 const Color profilLightBlue = Color(0xFFDCEEFF);
@@ -31,6 +32,8 @@ class _ProfilTokoScreenState extends State<ProfilTokoScreen> {
   late final TextEditingController alamatController;
 
   File? fotoToko;
+  String? fotoTokoUrl;
+  String fotoTokoStoragePath = '';
   LatLng? titikLokasi;
   bool loadingAlamat = false;
 
@@ -43,7 +46,12 @@ class _ProfilTokoScreenState extends State<ProfilTokoScreen> {
     whatsappController = TextEditingController(text: data['whatsapp']?.toString() ?? '');
     alamatController = TextEditingController(text: data['alamat']?.toString() ?? '');
     final foto = data['fotoToko']?.toString() ?? '';
-    if (foto.isNotEmpty) fotoToko = File(foto);
+    fotoTokoStoragePath = data['fotoTokoPath']?.toString() ?? '';
+    if (foto.startsWith('http://') || foto.startsWith('https://')) {
+      fotoTokoUrl = foto;
+    } else if (foto.isNotEmpty) {
+      fotoToko = File(foto);
+    }
     final lat = data['latitude'];
     final lon = data['longitude'];
     if (lat is num && lon is num) titikLokasi = LatLng(lat.toDouble(), lon.toDouble());
@@ -171,7 +179,8 @@ class _ProfilTokoScreenState extends State<ProfilTokoScreen> {
     'bio': bioController.text.trim(),
     'whatsapp': whatsappController.text.trim(),
     'alamat': alamatController.text.trim(),
-    'fotoToko': fotoToko?.path ?? '',
+    'fotoToko': fotoToko?.path ?? fotoTokoUrl ?? '',
+    'fotoTokoPath': fotoTokoStoragePath,
     'latitude': titikLokasi!.latitude,
     'longitude': titikLokasi!.longitude,
   };
@@ -343,8 +352,10 @@ class _ProfilTokoScreenState extends State<ProfilTokoScreen> {
                           backgroundColor: profilLightBlue,
                           backgroundImage: fotoToko != null
                               ? FileImage(fotoToko!)
-                              : null,
-                          child: fotoToko == null
+                              : ((fotoTokoUrl ?? '').isNotEmpty
+                                  ? mavoraImageProvider(fotoTokoUrl!)
+                                  : null),
+                          child: fotoToko == null && (fotoTokoUrl ?? '').isEmpty
                               ? const Icon(
                                   Icons.storefront,
                                   size: 48,
@@ -373,7 +384,7 @@ class _ProfilTokoScreenState extends State<ProfilTokoScreen> {
                   ),
                   const SizedBox(height: 12),
                   Text(
-                    fotoToko == null
+                    fotoToko == null && (fotoTokoUrl ?? '').isEmpty
                         ? 'Tambahkan Foto Toko (Opsional)'
                         : 'Ganti Foto Toko',
                     style: const TextStyle(

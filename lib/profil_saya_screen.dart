@@ -4,6 +4,8 @@ import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 
 import 'profil_toko_screen.dart';
+import 'services/mavora_data_service.dart';
+import 'core/mavora_image.dart';
 
 const Color profilBlue = Color(0xFF0875E8);
 const Color profilLightBlue = Color(0xFFDCEEFF);
@@ -12,8 +14,9 @@ class ProfilSayaScreen extends StatefulWidget {
   final List<Map<String, dynamic>> products;
   final Function(Map<String, dynamic>)? onOpenProduct;
   final VoidCallback? onLogout;
-  final ValueChanged<Map<String, dynamic>>? onProfileChanged;
+  final Future<Map<String, dynamic>> Function(Map<String, dynamic>)? onProfileChanged;
   final Map<String, dynamic>? sellerProfile;
+  final Map<String, dynamic>? profileData;
 
   const ProfilSayaScreen({
     super.key,
@@ -22,6 +25,7 @@ class ProfilSayaScreen extends StatefulWidget {
     this.onLogout,
     this.onProfileChanged,
     this.sellerProfile,
+    this.profileData,
   });
 
   @override
@@ -32,12 +36,16 @@ class _ProfilSayaScreenState extends State<ProfilSayaScreen> {
   final ImagePicker picker = ImagePicker();
 
   File? fotoProfil;
+  String? fotoProfilUrl;
+  String fotoProfilStoragePath = '';
 
   String nama = 'Nama Mahasiswa';
   String username = '@username';
   String bio = 'Belum ada bio profil.';
   String whatsapp = '';
+  String whatsappToko = '';
   String fotoTokoPath = '';
+  String? fotoTokoUrl;
   String namaToko = '';
   String alamatToko = '';
   String bioToko = '';
@@ -51,18 +59,49 @@ class _ProfilSayaScreenState extends State<ProfilSayaScreen> {
       widget.products.where((product) => product['status'] == 'Terjual').length;
 
   int get jumlahProdukAktif =>
-      widget.products.where((product) => product['status'] != 'Terjual').length;
+      widget.products.where((product) => product['status'] == 'Tersedia').length;
 
   int pengikut = 0;
   int mengikuti = 0;
+  bool loadingSocial = true;
 
-  // Contoh data ulasan
+  // Diisi dari ringkasan ulasan penjual pada Supabase.
   final Map<int, int> ratingCounts = {5: 0, 4: 0, 3: 0, 2: 0, 1: 0};
+  bool loadingRating = true;
 
   @override
   void initState() {
     super.initState();
     _applySellerProfile(widget.sellerProfile);
+    _applyPersonalProfile(widget.profileData);
+    _loadSellerRating();
+  }
+
+  Future<void> _loadSellerRating() async {
+    final service = MavoraDataService();
+    try {
+      final counts = await service.loadSellerRatingCounts();
+      if (!mounted) return;
+      setState(() {
+        ratingCounts
+          ..clear()
+          ..addAll(counts);
+        loadingRating = false;
+      });
+    } catch (_) {
+      if (mounted) setState(() => loadingRating = false);
+    }
+    try {
+      final social = await service.loadSocialCounts();
+      if (!mounted) return;
+      setState(() {
+        pengikut = social['pengikut'] ?? 0;
+        mengikuti = social['mengikuti'] ?? 0;
+        loadingSocial = false;
+      });
+    } catch (_) {
+      if (mounted) setState(() => loadingSocial = false);
+    }
   }
 
   @override
@@ -71,6 +110,28 @@ class _ProfilSayaScreenState extends State<ProfilSayaScreen> {
     if (oldWidget.sellerProfile != widget.sellerProfile) {
       _applySellerProfile(widget.sellerProfile);
     }
+    if (oldWidget.profileData != widget.profileData) {
+      _applyPersonalProfile(widget.profileData);
+    }
+  }
+
+  void _applyPersonalProfile(Map<String, dynamic>? profile) {
+    if (profile == null || profile.isEmpty) return;
+    nama = profile['nama']?.toString() ?? nama;
+    username = profile['username']?.toString() ?? username;
+    bio = profile['bio']?.toString() ?? bio;
+    whatsapp = profile['whatsapp']?.toString() ?? whatsapp;
+    fotoProfilUrl = profile['fotoProfil']?.toString();
+    fotoProfilStoragePath = profile['fotoProfilPath']?.toString() ?? '';
+    final created = DateTime.tryParse(profile['bergabung']?.toString() ?? '');
+    if (created != null) {
+      bergabung = '${_monthName(created.month)} ${created.year}';
+    }
+  }
+
+  String _monthName(int month) {
+    const months = ['Januari','Februari','Maret','April','Mei','Juni','Juli','Agustus','September','Oktober','November','Desember'];
+    return months[month - 1];
   }
 
   void _applySellerProfile(Map<String, dynamic>? profile) {
@@ -79,8 +140,9 @@ class _ProfilSayaScreenState extends State<ProfilSayaScreen> {
     namaToko = profile['namaToko']?.toString() ?? namaToko;
     alamatToko = profile['alamat']?.toString() ?? alamatToko;
     bioToko = profile['bio']?.toString() ?? bioToko;
-    whatsapp = profile['whatsapp']?.toString() ?? whatsapp;
-    fotoTokoPath = profile['fotoToko']?.toString() ?? fotoTokoPath;
+    whatsappToko = profile['whatsapp']?.toString() ?? whatsappToko;
+    fotoTokoPath = profile['fotoTokoPath']?.toString() ?? fotoTokoPath;
+    fotoTokoUrl = profile['fotoToko']?.toString();
     latitudeToko = (profile['latitude'] as num?)?.toDouble() ?? latitudeToko;
     longitudeToko = (profile['longitude'] as num?)?.toDouble() ?? longitudeToko;
   }
@@ -94,9 +156,40 @@ class _ProfilSayaScreenState extends State<ProfilSayaScreen> {
 
     if (image == null || !mounted) return;
 
-    setState(() {
-      fotoProfil = File(image.path);
-    });
+    try {
+      final saved = widget.onProfileChanged == null
+          ? <String, dynamic>{
+              'nama': nama,
+              'username': username,
+              'bio': bio,
+              'whatsapp': whatsapp,
+              'fotoPath': image.path,
+              'fotoProfilPath': fotoProfilStoragePath,
+            }
+          : await widget.onProfileChanged!({
+              'nama': nama,
+              'username': username,
+              'bio': bio,
+              'whatsapp': whatsapp,
+              'fotoPath': image.path,
+              'fotoProfilPath': fotoProfilStoragePath,
+            });
+      if (!mounted) return;
+      setState(() {
+        fotoProfil = null;
+        fotoProfilUrl = saved['fotoProfil']?.toString();
+        fotoProfilStoragePath = saved['fotoProfilPath']?.toString() ?? '';
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Foto profil berhasil diperbarui.')),
+      );
+    } catch (error) {
+      if (!mounted) return;
+      setState(() => fotoProfil = File(image.path));
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Foto profil gagal disimpan: $error')),
+      );
+    }
   }
 
   Future<void> editProfil() async {
@@ -108,23 +201,36 @@ class _ProfilSayaScreenState extends State<ProfilSayaScreen> {
           username: username,
           bio: bio,
           whatsapp: whatsapp,
-          fotoPath: fotoProfil?.path,
+          fotoPath: fotoProfilUrl,
+          fotoStoragePath: fotoProfilStoragePath,
         ),
       ),
     );
 
     if (result == null || !mounted) return;
 
-    setState(() {
-      nama = result['nama'] as String;
-      username = result['username'] as String;
-      bio = result['bio'] as String;
-      whatsapp = result['whatsapp'] as String;
-      final path = result['fotoPath'] as String?;
-      fotoProfil = path == null || path.isEmpty ? null : File(path);
-    });
-
-    widget.onProfileChanged?.call(result);
+    try {
+      final saved = widget.onProfileChanged == null
+          ? result
+          : await widget.onProfileChanged!(result);
+      if (!mounted) return;
+      setState(() {
+        nama = saved['nama']?.toString() ?? result['nama'].toString();
+        username = saved['username']?.toString() ?? result['username'].toString();
+        bio = saved['bio']?.toString() ?? result['bio'].toString();
+        whatsapp = saved['whatsapp']?.toString() ?? result['whatsapp'].toString();
+        fotoProfilUrl = saved['fotoProfil']?.toString();
+        fotoProfilStoragePath = saved['fotoProfilPath']?.toString() ?? fotoProfilStoragePath;
+        final localPath = result['fotoPath']?.toString() ?? '';
+        fotoProfil = localPath.isNotEmpty && !localPath.startsWith('http') ? File(localPath) : null;
+      });
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Gagal menyimpan profil: $error')),
+      );
+      return;
+    }
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(content: Text('Profil berhasil diperbarui.')),
     );
@@ -141,8 +247,9 @@ class _ProfilSayaScreenState extends State<ProfilSayaScreen> {
                   'username': widget.sellerProfile?['username'] ?? '',
                   'alamat': alamatToko,
                   'bio': bioToko,
-                  'whatsapp': whatsapp,
-                  'fotoToko': fotoTokoPath,
+                  'whatsapp': whatsappToko,
+                  'fotoToko': fotoTokoUrl ?? '',
+                  'fotoTokoPath': fotoTokoPath,
                   'latitude': latitudeToko,
                   'longitude': longitudeToko,
                 }
@@ -152,20 +259,29 @@ class _ProfilSayaScreenState extends State<ProfilSayaScreen> {
     );
     if (result == null || !mounted) return;
 
-    setState(() {
-      sudahPunyaToko = true;
-      namaToko = result['namaToko']?.toString() ?? '';
-      alamatToko = result['alamat']?.toString() ?? '';
-      bioToko = result['bio']?.toString() ?? '';
-      whatsapp = result['whatsapp']?.toString() ?? whatsapp;
-      fotoTokoPath = result['fotoToko']?.toString() ?? '';
-      latitudeToko = (result['latitude'] as num?)?.toDouble();
-      longitudeToko = (result['longitude'] as num?)?.toDouble();
-    });
-    widget.onProfileChanged?.call({
-      ...result,
-      'sudahPunyaToko': true,
-    });
+    try {
+      final saved = widget.onProfileChanged == null
+          ? result
+          : await widget.onProfileChanged!({...result, 'sudahPunyaToko': true});
+      if (!mounted) return;
+      setState(() {
+        sudahPunyaToko = true;
+        namaToko = saved['namaToko']?.toString() ?? '';
+        alamatToko = saved['alamat']?.toString() ?? '';
+        bioToko = saved['bio']?.toString() ?? '';
+        whatsappToko = saved['whatsapp']?.toString() ?? whatsappToko;
+        fotoTokoPath = saved['fotoTokoPath']?.toString() ?? '';
+        fotoTokoUrl = saved['fotoToko']?.toString();
+        latitudeToko = (saved['latitude'] as num?)?.toDouble();
+        longitudeToko = (saved['longitude'] as num?)?.toDouble();
+      });
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Gagal menyimpan toko: $error')),
+      );
+      return;
+    }
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(
           content: Text(
@@ -307,8 +423,19 @@ class _ProfilSayaScreenState extends State<ProfilSayaScreen> {
             ElevatedButton(
               onPressed: pilihan == 0
                   ? null
-                  : () {
+                  : () async {
                       final rating = pilihan;
+                      try {
+                        await MavoraDataService().submitAppRating(rating);
+                      } catch (error) {
+                        if (mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(content: Text('Penilaian gagal dikirim: $error')),
+                          );
+                        }
+                        return;
+                      }
+                      if (!dialogContext.mounted) return;
                       Navigator.pop(dialogContext);
 
                       String judul;
@@ -444,16 +571,6 @@ class _ProfilSayaScreenState extends State<ProfilSayaScreen> {
     );
   }
 
-  Widget _field(TextEditingController controller, String label, IconData icon) {
-    return TextField(
-      controller: controller,
-      decoration: InputDecoration(
-        labelText: label,
-        prefixIcon: Icon(icon, color: profilBlue),
-        border: OutlineInputBorder(borderRadius: BorderRadius.circular(13)),
-      ),
-    );
-  }
 
   double get totalRating {
     int total = 0;
@@ -517,11 +634,12 @@ class _ProfilSayaScreenState extends State<ProfilSayaScreen> {
         : username;
     final tampilBio =
         sudahPunyaToko && bioToko.trim().isNotEmpty ? bioToko : bio;
-    final tokoPhoto =
-        fotoTokoPath.trim().isNotEmpty && File(fotoTokoPath).existsSync()
-            ? FileImage(File(fotoTokoPath))
-            : null;
-    final personalPhoto = fotoProfil != null ? FileImage(fotoProfil!) : null;
+    final tokoPhoto = (fotoTokoUrl ?? '').trim().isNotEmpty
+        ? mavoraImageProvider(fotoTokoUrl!)
+        : null;
+    final personalPhoto = fotoProfil != null
+        ? FileImage(fotoProfil!)
+        : ((fotoProfilUrl ?? '').isNotEmpty ? mavoraImageProvider(fotoProfilUrl!) : null);
     final ImageProvider? tampilFoto =
         sudahPunyaToko ? tokoPhoto : personalPhoto;
 
@@ -762,9 +880,9 @@ class _ProfilSayaScreenState extends State<ProfilSayaScreen> {
             children: [
               _socialStat('Produk', jumlahProduk),
               _verticalDivider(),
-              _socialStat('Pengikut', pengikut),
+              _socialStat('Pengikut', loadingSocial ? null : pengikut),
               _verticalDivider(),
-              _socialStat('Mengikuti', mengikuti),
+              _socialStat('Mengikuti', loadingSocial ? null : mengikuti),
             ],
           ),
         ),
@@ -843,7 +961,7 @@ class _ProfilSayaScreenState extends State<ProfilSayaScreen> {
               Column(
                 children: [
                   Text(
-                    totalRating.toStringAsFixed(1),
+                    loadingRating ? '—' : totalRating.toStringAsFixed(1),
                     style: const TextStyle(
                       fontSize: 36,
                       fontWeight: FontWeight.bold,
@@ -861,7 +979,7 @@ class _ProfilSayaScreenState extends State<ProfilSayaScreen> {
                   ),
                   const SizedBox(height: 5),
                   Text(
-                    '$totalUlasan ulasan',
+                    loadingRating ? 'Memuat ulasan...' : '$totalUlasan ulasan',
                     style: const TextStyle(fontSize: 11, color: Colors.grey),
                   ),
                 ],
@@ -1005,8 +1123,8 @@ class _ProfilSayaScreenState extends State<ProfilSayaScreen> {
                     fit: StackFit.expand,
                     children: [
                       if (images.isNotEmpty)
-                        Image.file(
-                          File(images.first.toString()),
+                        Image(
+                          image: mavoraImageProvider(images.first.toString()),
                           fit: BoxFit.cover,
                           errorBuilder: (_, __, ___) => Container(
                             color: profilLightBlue,
@@ -1114,12 +1232,12 @@ class _ProfilSayaScreenState extends State<ProfilSayaScreen> {
     );
   }
 
-  Widget _socialStat(String label, int value) {
+  Widget _socialStat(String label, int? value) {
     return Expanded(
       child: Column(
         children: [
           Text(
-            '$value',
+            value?.toString() ?? '—',
             style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
           ),
           const SizedBox(height: 4),
@@ -1157,6 +1275,7 @@ class EditProfilAkunPage extends StatefulWidget {
   final String bio;
   final String whatsapp;
   final String? fotoPath;
+  final String? fotoStoragePath;
 
   const EditProfilAkunPage({
     super.key,
@@ -1165,6 +1284,7 @@ class EditProfilAkunPage extends StatefulWidget {
     required this.bio,
     required this.whatsapp,
     this.fotoPath,
+    this.fotoStoragePath,
   });
 
   @override
@@ -1179,6 +1299,7 @@ class _EditProfilAkunPageState extends State<EditProfilAkunPage> {
   late final TextEditingController _bioController;
   late final TextEditingController _whatsappController;
   File? _foto;
+  String? _fotoUrl;
 
   @override
   void initState() {
@@ -1188,7 +1309,11 @@ class _EditProfilAkunPageState extends State<EditProfilAkunPage> {
     _bioController = TextEditingController(text: widget.bio);
     _whatsappController = TextEditingController(text: widget.whatsapp);
     if (widget.fotoPath != null && widget.fotoPath!.isNotEmpty) {
-      _foto = File(widget.fotoPath!);
+      if (widget.fotoPath!.startsWith('http')) {
+        _fotoUrl = widget.fotoPath;
+      } else {
+        _foto = File(widget.fotoPath!);
+      }
     }
   }
 
@@ -1256,7 +1381,8 @@ class _EditProfilAkunPageState extends State<EditProfilAkunPage> {
       'username': _usernameController.text.trim(),
       'bio': _bioController.text.trim(),
       'whatsapp': _whatsappController.text.trim(),
-      'fotoPath': _foto?.path,
+      'fotoPath': _foto?.path ?? _fotoUrl,
+      'fotoProfilPath': widget.fotoStoragePath ?? '',
     });
   }
 
@@ -1285,8 +1411,10 @@ class _EditProfilAkunPageState extends State<EditProfilAkunPage> {
                     CircleAvatar(
                       radius: 48,
                       backgroundColor: profilLightBlue,
-                      backgroundImage: _foto != null ? FileImage(_foto!) : null,
-                      child: _foto == null
+                      backgroundImage: _foto != null
+                          ? FileImage(_foto!)
+                          : ((_fotoUrl ?? '').isNotEmpty ? mavoraImageProvider(_fotoUrl!) : null),
+                      child: _foto == null && (_fotoUrl ?? '').isEmpty
                           ? const Icon(Icons.person,
                               color: profilBlue, size: 42)
                           : null,
@@ -1317,9 +1445,13 @@ class _EditProfilAkunPageState extends State<EditProfilAkunPage> {
             TextFormField(
               controller: _usernameController,
               decoration: _decoration('Username', Icons.alternate_email),
-              validator: (v) => v == null || v.trim().length < 3
-                  ? 'Username minimal 3 karakter'
-                  : null,
+              validator: (v) {
+                final value = v?.trim() ?? '';
+                if (!RegExp(r'^@?[A-Za-z0-9_.]{3,30}$').hasMatch(value)) {
+                  return 'Username 3–30 karakter; gunakan huruf, angka, titik, atau garis bawah';
+                }
+                return null;
+              },
             ),
             const SizedBox(height: 14),
             TextFormField(

@@ -100,6 +100,7 @@ MAVORA menyediakan berbagai kategori untuk mempermudah pengguna menemukan kebutu
 | Teknologi          | Keterangan                                  |
 | ------------------ | ------------------------------------------- |
 | Flutter            | Framework pengembangan aplikasi mobile      |
+| Supabase           | Auth, PostgreSQL, Storage, dan Realtime backend |
 | Dart               | Bahasa pemrograman                          |
 | Android Studio     | Emulator dan perangkat pengembangan Android |
 | Visual Studio Code | Code editor                                 |
@@ -110,7 +111,7 @@ MAVORA menyediakan berbagai kategori untuk mempermudah pengguna menemukan kebutu
 
 Sebelum menjalankan proyek MAVORA, pastikan perangkat telah memiliki:
 
-- Flutter SDK.
+- Flutter SDK dengan Dart 3.11 atau lebih baru.
 - Dart SDK.
 - Android Studio.
 - Visual Studio Code.
@@ -161,6 +162,8 @@ Untuk menghasilkan file APK versi release, jalankan:
 flutter build apk --release
 ```
 
+Catatan konfigurasi Supabase, URL callback Android, alur tautan reset password, dan langkah uji autentikasi tersedia pada `MAVORA_SUPABASE_INTEGRATION.md`.
+
 Hasil build APK dapat ditemukan pada direktori:
 
 ```text
@@ -186,15 +189,11 @@ Aplikasi MAVORA ditujukan untuk mahasiswa Universitas Maritim Raja Ali Haji (UMR
 
 Aplikasi MAVORA masih dalam tahap pengembangan dan penyempurnaan fitur.
 
-Pada versi saat ini, beberapa fungsi masih menggunakan pengelolaan data lokal dan belum sepenuhnya terintegrasi dengan backend maupun database server.
+Integrasi Supabase pada source Flutter saat ini mencakup autentikasi, profil mahasiswa dan toko, kategori, katalog dan foto produk, produk milik sendiri, favorit, chat, notifikasi, laporan produk, penilaian aplikasi, serta ringkasan rating dan statistik sosial. Rincian teknis tersedia pada `MAVORA_SUPABASE_INTEGRATION.md` dan `MAVORA_SUPABASE_INTEGRATION_STATUS.md`.
 
-Pengembangan selanjutnya diarahkan pada:
+**Status integrasi backend: menunggu penerapan migration dan validasi.** Migration SQL untuk menyelaraskan constraint email, hak akses Data API, trigger notifikasi, serta RPC terkontrol tersedia di `supabase/migrations/`. File tersebut belum dijalankan di project Supabase. Source hasil integrasi juga belum lolos `flutter analyze`, build APK, atau pengujian perangkat; validasi tersebut harus dilakukan setelah migration dan konfigurasi SMTP/redirect selesai.
 
-- Integrasi backend dan database.
-- Pengelolaan akun pengguna secara terpusat.
-- Pengembangan sistem komunikasi penjual dan pembeli.
-- Pengembangan sistem transaksi.
-- Penyempurnaan keamanan dan pengelolaan data.
+Fitur keranjang/checkout, riwayat pesanan, ulasan transaksi, tindakan mengikuti pengguna, dan panel moderator belum memiliki alur UI lengkap pada source yang diterima, sehingga belum diintegrasikan sebagai fitur aplikasi.
 
 ## 👥 Tim Pengembang
 

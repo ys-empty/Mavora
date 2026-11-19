@@ -1,11 +1,112 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
+
+import 'core/mavora_supabase.dart';
+import 'services/mavora_auth_service.dart';
 import 'home_screen.dart';
 
 final GlobalKey<NavigatorState> navigatorKey =
     GlobalKey<NavigatorState>();
 
-void main() {
+bool _passwordRecoveryPending = false;
+bool _passwordRecoveryNavigationStarted = false;
+StreamSubscription<AuthState>? mavoraAuthSubscription;
+
+void _handlePasswordRecoveryEvent(AuthState authState) {
+  if (authState.event != AuthChangeEvent.passwordRecovery) return;
+
+  _passwordRecoveryPending = true;
+  WidgetsBinding.instance.addPostFrameCallback((_) {
+    if (!_passwordRecoveryPending || _passwordRecoveryNavigationStarted) {
+      return;
+    }
+
+    final navigator = navigatorKey.currentState;
+    if (navigator == null) return;
+
+    _passwordRecoveryPending = false;
+    _passwordRecoveryNavigationStarted = true;
+    navigator.pushAndRemoveUntil(
+      MaterialPageRoute(
+        builder: (_) => const ForgotPasswordPage(
+          openedFromRecoveryLink: true,
+        ),
+      ),
+      (route) => false,
+    );
+  });
+}
+
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+
+  try {
+    await MavoraSupabase.initialize();
+
+    // Pasang listener segera setelah Supabase.initialize selesai. SDK akan
+    // memproses callback deep link dan mengirim passwordRecovery setelah init.
+    if (MavoraSupabase.initialized) {
+      mavoraAuthSubscription =
+          MavoraSupabase.client.auth.onAuthStateChange.listen(
+        _handlePasswordRecoveryEvent,
+        onError: (Object error, StackTrace stackTrace) {
+          debugPrint('MAVORA auth event stream error: $error');
+        },
+      );
+    }
+  } catch (error) {
+    // Aplikasi tetap menampilkan UI agar pengguna mendapat pesan yang jelas.
+    // Aksi autentikasi akan dinonaktifkan sampai koneksi siap.
+    debugPrint('MAVORA Supabase initialization failed: $error');
+  }
+
   runApp(const MavoraApp());
+}
+
+Future<void> signOutAndReturnToAuth() async {
+  try {
+    await MavoraAuthService().signOut();
+  } catch (error) {
+    debugPrint('MAVORA sign out failed: $error');
+  }
+
+  navigatorKey.currentState?.pushAndRemoveUntil(
+    MaterialPageRoute(builder: (_) => const AuthPage()),
+    (route) => false,
+  );
+}
+
+String authErrorMessage(Object error) {
+  if (error is MavoraAuthException) return error.message;
+
+  if (error is AuthException) {
+    final message = error.message.toLowerCase();
+    if (message.contains('invalid login credentials')) {
+      return 'NIM atau password tidak sesuai.';
+    }
+    if (message.contains('email not confirmed')) {
+      return 'Email kampus belum diverifikasi. Periksa kotak masuk email.';
+    }
+    if (message.contains('user already registered')) {
+      return 'NIM tersebut sudah terdaftar. Silakan masuk.';
+    }
+    if (message.contains('email_address_not_authorized')) {
+      return 'Layanan email bawaan Supabase hanya mengirim ke email anggota organisasi project. Untuk email kampus lain, pengelola perlu menyiapkan SMTP khusus.';
+    }
+    if (message.contains('over_email_send_rate_limit') ||
+        message.contains('email rate limit exceeded')) {
+      return 'Batas pengiriman email Supabase tercapai. Coba lagi nanti.';
+    }
+    return error.message;
+  }
+
+  if (error is PostgrestException) {
+    return 'Gagal membaca data akun. Periksa policy database dan koneksi.';
+  }
+
+  return 'Terjadi kesalahan. Periksa koneksi internet lalu coba kembali.';
 }
 
 // ==========================================
@@ -49,17 +150,50 @@ class _SplashScreenState extends State<SplashScreen> {
   @override
   void initState() {
     super.initState();
+    _openInitialPage();
+  }
 
-    Future.delayed(const Duration(seconds: 2), () {
-      if (!mounted) return;
+  Future<void> _openInitialPage() async {
+    await Future<void>.delayed(const Duration(seconds: 2));
+    if (!mounted || _passwordRecoveryNavigationStarted) return;
 
-      Navigator.pushReplacement(
-        context,
-        MaterialPageRoute(
-          builder: (_) => const AuthPage(),
-        ),
+    Widget destination = const AuthPage();
+
+    if (_passwordRecoveryPending) {
+      _passwordRecoveryPending = false;
+      _passwordRecoveryNavigationStarted = true;
+      destination = const ForgotPasswordPage(
+        openedFromRecoveryLink: true,
       );
-    });
+    } else if (MavoraSupabase.initialized &&
+        MavoraSupabase.client.auth.currentSession != null) {
+      try {
+        final profile = await MavoraAuthService().getCurrentActiveStudent();
+        if (profile != null) {
+          destination = HomeScreen(onLogout: signOutAndReturnToAuth);
+        } else {
+          await _clearInvalidSession();
+        }
+      } catch (error) {
+        debugPrint('MAVORA session validation failed: $error');
+        // Jangan membuka area pengguna jika status akun tidak dapat diverifikasi.
+        await _clearInvalidSession();
+      }
+    }
+
+    if (!mounted) return;
+    Navigator.pushReplacement(
+      context,
+      MaterialPageRoute(builder: (_) => destination),
+    );
+  }
+
+  Future<void> _clearInvalidSession() async {
+    try {
+      await MavoraAuthService().signOut();
+    } catch (error) {
+      debugPrint('MAVORA could not clear the invalid session: $error');
+    }
   }
 
   @override
@@ -91,6 +225,9 @@ class _AuthPageState extends State<AuthPage> {
   bool isLogin = true;
   bool obscurePassword = true;
   bool agreePolicy = false;
+  bool isSubmitting = false;
+  bool _homeOpened = false;
+  StreamSubscription<AuthState>? _authStateSubscription;
 
   final formKey = GlobalKey<FormState>();
 
@@ -100,7 +237,49 @@ class _AuthPageState extends State<AuthPage> {
   final passwordController = TextEditingController();
 
   @override
+  void initState() {
+    super.initState();
+    if (MavoraSupabase.initialized) {
+      _authStateSubscription =
+          MavoraSupabase.client.auth.onAuthStateChange.listen(
+        (authState) {
+          // Saat pengguna membuka tautan verifikasi email, Supabase
+          // memulihkan sesi dan mengirim event signedIn.
+          if (authState.event == AuthChangeEvent.signedIn && !isSubmitting) {
+            _openHomeAfterEmailConfirmation();
+          }
+        },
+        onError: (Object error, StackTrace stackTrace) {
+          debugPrint('MAVORA login auth stream error: $error');
+        },
+      );
+    }
+  }
+
+  Future<void> _openHomeAfterEmailConfirmation() async {
+    if (_homeOpened || !mounted) return;
+    try {
+      final profile = await MavoraAuthService().getCurrentActiveStudent();
+      if (profile != null) _openHome();
+    } catch (error) {
+      debugPrint('MAVORA email confirmation check failed: $error');
+    }
+  }
+
+  void _openHome() {
+    if (_homeOpened || !mounted) return;
+    _homeOpened = true;
+    Navigator.pushReplacement(
+      context,
+      MaterialPageRoute(
+        builder: (_) => HomeScreen(onLogout: signOutAndReturnToAuth),
+      ),
+    );
+  }
+
+  @override
   void dispose() {
+    _authStateSubscription?.cancel();
     nameController.dispose();
     nimController.dispose();
     emailController.dispose();
@@ -116,10 +295,14 @@ class _AuthPageState extends State<AuthPage> {
     );
   }
 
-  // Sign In / Sign Up Proses
+  // Autentikasi dilakukan melalui Supabase Auth.
+  Future<void> submitForm() async {
+    if (isSubmitting || !formKey.currentState!.validate()) return;
 
-  void submitForm() {
-    if (!formKey.currentState!.validate()) {
+    if (!MavoraSupabase.initialized) {
+      showMessage(
+        'Koneksi Supabase belum siap. Periksa koneksi internet dan konfigurasi aplikasi.',
+      );
       return;
     }
 
@@ -130,31 +313,46 @@ class _AuthPageState extends State<AuthPage> {
       return;
     }
 
-    if (isLogin) {
-      Navigator.pushReplacement(
-        context,
-        MaterialPageRoute(
-          builder: (_) => HomeScreen(
-            onLogout: () {
-              navigatorKey.currentState?.pushAndRemoveUntil(
-                MaterialPageRoute(
-                  builder: (_) => const AuthPage(),
-                ),
-                (route) => false,
-              );
-            },
-          ),
-        ),
-      );
-    } else {
-      showMessage(
-        'Pendaftaran berhasil divalidasi. Backend belum terhubung.',
-      );
+    setState(() => isSubmitting = true);
 
-      setState(() {
-        isLogin = true;
-        agreePolicy = false;
-      });
+    try {
+      final authService = MavoraAuthService();
+
+      if (isLogin) {
+        await authService.signInWithNim(
+          nim: nimController.text,
+          password: passwordController.text,
+        );
+
+        if (!mounted) return;
+        _openHome();
+      } else {
+        final hasActiveSession = await authService.signUp(
+          nama: nameController.text,
+          nim: nimController.text,
+          email: emailController.text,
+          password: passwordController.text,
+        );
+
+        if (!mounted) return;
+
+        if (hasActiveSession) {
+          _openHome();
+        } else {
+          showMessage(
+            'Pendaftaran diterima. Buka email kampus untuk verifikasi akun sebelum masuk ke MAVORA.',
+          );
+          setState(() {
+            isLogin = true;
+            agreePolicy = false;
+            passwordController.clear();
+          });
+        }
+      }
+    } catch (error) {
+      if (mounted) showMessage(authErrorMessage(error));
+    } finally {
+      if (mounted) setState(() => isSubmitting = false);
     }
   }
 
@@ -354,7 +552,7 @@ class _AuthPageState extends State<AuthPage> {
                       width: double.infinity,
                       height: 58,
                       child: ElevatedButton(
-                        onPressed: submitForm,
+                        onPressed: isSubmitting ? null : submitForm,
                         style: ElevatedButton.styleFrom(
                           backgroundColor: primaryBlue,
                           foregroundColor: Colors.white,
@@ -366,8 +564,21 @@ class _AuthPageState extends State<AuthPage> {
                         child: Row(
                           mainAxisAlignment: MainAxisAlignment.center,
                           children: [
+                            if (isSubmitting) ...[
+                              const SizedBox(
+                                width: 18,
+                                height: 18,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: Colors.white,
+                                ),
+                              ),
+                              const SizedBox(width: 10),
+                            ],
                             Text(
-                              isLogin ? 'Masuk' : 'Daftar',
+                              isSubmitting
+                                  ? 'Memproses...'
+                                  : (isLogin ? 'Masuk' : 'Daftar'),
                               style: const TextStyle(
                                 fontSize: 18,
                                 fontWeight: FontWeight.bold,
@@ -403,6 +614,7 @@ class _AuthPageState extends State<AuthPage> {
     return Expanded(
       child: GestureDetector(
         onTap: () {
+          if (isSubmitting) return;
           setState(() {
             isLogin = loginTab;
             agreePolicy = false;
@@ -468,9 +680,17 @@ class _AuthPageState extends State<AuthPage> {
               return '$label wajib diisi';
             }
 
+            if (label == 'NIM' &&
+                !MavoraAuthService.isValidNim(value.trim())) {
+              return 'NIM harus terdiri dari 10 digit';
+            }
+
             if (email &&
-                (!value.contains('@') || !value.contains('.'))) {
-              return 'Format email tidak valid';
+                !MavoraAuthService.isValidCampusEmail(
+                  value,
+                  nimController.text,
+                )) {
+              return 'Gunakan email ${nimController.text.trim()}@student.umrah.ac.id';
             }
 
             if (password && value.length < 6) {
@@ -533,95 +753,106 @@ class _AuthPageState extends State<AuthPage> {
 // Halaman Lupa Password
 
 class ForgotPasswordPage extends StatefulWidget {
-  const ForgotPasswordPage({super.key});
+  const ForgotPasswordPage({
+    super.key,
+    this.openedFromRecoveryLink = false,
+  });
+
+  /// true ketika halaman dibuka karena Supabase mengembalikan event
+  /// AuthChangeEvent.passwordRecovery dari email reset password.
+  final bool openedFromRecoveryLink;
 
   @override
-  State<ForgotPasswordPage> createState() =>
-      _ForgotPasswordPageState();
+  State<ForgotPasswordPage> createState() => _ForgotPasswordPageState();
 }
 
 class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
   final emailController = TextEditingController();
-  final otpController = TextEditingController();
   final passwordController = TextEditingController();
   final confirmPasswordController = TextEditingController();
 
   final emailFormKey = GlobalKey<FormState>();
-  final otpFormKey = GlobalKey<FormState>();
   final passwordFormKey = GlobalKey<FormState>();
 
-  int currentStep = 0;
-
+  // 0 = input email, 1 = tautan terkirim, 2 = password baru, 3 = berhasil.
+  late int currentStep;
+  bool isSubmitting = false;
   bool obscureNewPassword = true;
   bool obscureConfirmPassword = true;
 
   @override
+  void initState() {
+    super.initState();
+    currentStep = widget.openedFromRecoveryLink ? 2 : 0;
+  }
+
+  @override
   void dispose() {
     emailController.dispose();
-    otpController.dispose();
     passwordController.dispose();
     confirmPasswordController.dispose();
     super.dispose();
   }
 
   void showMessage(String message) {
+    if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(message),
-      ),
+      SnackBar(content: Text(message)),
     );
   }
 
-  // Email
+  Future<void> submitEmail() async {
+    if (isSubmitting) return;
+    if (currentStep == 0 && !emailFormKey.currentState!.validate()) return;
+    setState(() => isSubmitting = true);
 
-  void submitEmail() {
-    if (!emailFormKey.currentState!.validate()) {
-      return;
+    try {
+      await MavoraAuthService().sendPasswordResetLink(
+        emailController.text.trim(),
+      );
+      if (!mounted) return;
+
+      // Reset flag agar permintaan pemulihan berikutnya dapat membuka halaman
+      // ini lagi ketika Supabase mengirim event passwordRecovery.
+      _passwordRecoveryPending = false;
+      _passwordRecoveryNavigationStarted = false;
+      setState(() => currentStep = 1);
+      showMessage(
+        'Permintaan reset dikirim. Periksa email kampus dan folder Spam.',
+      );
+    } catch (error) {
+      if (mounted) showMessage(authErrorMessage(error));
+    } finally {
+      if (mounted) setState(() => isSubmitting = false);
     }
-
-    setState(() {
-      currentStep = 1;
-    });
-
-    showMessage(
-      'Tampilan verifikasi OTP siap. Hubungkan pengiriman OTP melalui backend.',
-    );
   }
 
-  // OTP
+  Future<void> changePassword() async {
+    if (isSubmitting || !passwordFormKey.currentState!.validate()) return;
 
-  void verifyOtp() {
-    if (!otpFormKey.currentState!.validate()) {
-      return;
-    }
-
-    setState(() {
-      currentStep = 2;
-    });
-  }
-
-  // Ganti Password
-
-  void changePassword() {
-    if (!passwordFormKey.currentState!.validate()) {
-      return;
-    }
-
-    if (passwordController.text !=
-        confirmPasswordController.text) {
+    if (passwordController.text != confirmPasswordController.text) {
       showMessage('Konfirmasi password tidak sama.');
       return;
     }
 
-    setState(() {
-      currentStep = 3;
-    });
+    setState(() => isSubmitting = true);
+    try {
+      // Halaman ini hanya dibuka setelah Supabase memvalidasi link recovery.
+      await MavoraAuthService().updatePassword(passwordController.text);
+      if (!mounted) return;
+      setState(() => currentStep = 3);
+    } catch (error) {
+      if (mounted) showMessage(authErrorMessage(error));
+    } finally {
+      if (mounted) setState(() => isSubmitting = false);
+    }
   }
 
-  // Kembali Login
-
   void backToLogin() {
-    Navigator.pop(context);
+    Navigator.of(context).pushAndRemoveUntil(
+      MaterialPageRoute(builder: (_) => const AuthPage()),
+      (route) => false,
+    );
   }
 
   @override
@@ -633,18 +864,16 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
         elevation: 0,
         leading: IconButton(
           onPressed: () {
-            if (currentStep == 0 || currentStep == 3) {
+            if (currentStep == 0) {
               Navigator.pop(context);
+            } else if (currentStep == 3 ||
+                (currentStep == 2 && widget.openedFromRecoveryLink)) {
+              backToLogin();
             } else {
-              setState(() {
-                currentStep--;
-              });
+              setState(() => currentStep = 0);
             }
           },
-          icon: const Icon(
-            Icons.arrow_back,
-            color: Colors.black87,
-          ),
+          icon: const Icon(Icons.arrow_back, color: Colors.black87),
         ),
         title: const Text(
           'Lupa Password',
@@ -661,9 +890,7 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
             padding: const EdgeInsets.all(20),
             child: Container(
               width: double.infinity,
-              constraints: const BoxConstraints(
-                maxWidth: 460,
-              ),
+              constraints: const BoxConstraints(maxWidth: 460),
               padding: const EdgeInsets.all(25),
               decoration: BoxDecoration(
                 color: Colors.white,
@@ -689,7 +916,7 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
       case 0:
         return _buildEmailStep();
       case 1:
-        return _buildOtpStep();
+        return _buildLinkSentStep();
       case 2:
         return _buildNewPasswordStep();
       case 3:
@@ -705,27 +932,16 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          const Icon(
-            Icons.lock_reset_rounded,
-            size: 75,
-            color: primaryBlue,
-          ),
-
+          const Icon(Icons.lock_reset_rounded, size: 75, color: primaryBlue),
           const SizedBox(height: 20),
-
           const Text(
             'Atur Ulang Password',
             textAlign: TextAlign.center,
-            style: TextStyle(
-              fontSize: 23,
-              fontWeight: FontWeight.bold,
-            ),
+            style: TextStyle(fontSize: 23, fontWeight: FontWeight.bold),
           ),
-
           const SizedBox(height: 10),
-
           Text(
-            'Masukkan email kampus UMRAH yang terdaftar pada akun MAVORA. Kami akan mengirimkan kode verifikasi ke email tersebut.',
+            'Masukkan email kampus UMRAH yang terdaftar. Kami akan mengirimkan tautan untuk membuat password baru.',
             textAlign: TextAlign.center,
             style: TextStyle(
               fontSize: 14,
@@ -733,31 +949,24 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
               color: Colors.grey.shade600,
             ),
           ),
-
           const SizedBox(height: 30),
-
           const Text(
             'Email Kampus UMRAH',
-            style: TextStyle(
-              fontWeight: FontWeight.bold,
-              fontSize: 14,
-            ),
+            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
           ),
-
           const SizedBox(height: 9),
-
           TextFormField(
             controller: emailController,
             keyboardType: TextInputType.emailAddress,
+            autocorrect: false,
             validator: (value) {
               if (value == null || value.trim().isEmpty) {
                 return 'Email kampus wajib diisi';
               }
-
-              if (!value.contains('@') || !value.contains('.')) {
-                return 'Format email tidak valid';
+              if (!RegExp(r'^[0-9]{10}@student\.umrah\.ac\.id$')
+                  .hasMatch(value.trim().toLowerCase())) {
+                return 'Gunakan format NIM@student.umrah.ac.id';
               }
-
               return null;
             },
             decoration: _inputDecoration(
@@ -765,143 +974,89 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
               icon: Icons.email_outlined,
             ),
           ),
-
           const SizedBox(height: 25),
-
           _primaryButton(
-            text: 'Kirim Kode OTP',
-            onPressed: submitEmail,
-            icon: Icons.send_rounded,
+            text: isSubmitting ? 'Mengirim...' : 'Kirim Tautan Reset',
+            onPressed: isSubmitting ? null : submitEmail,
+            icon: Icons.email_outlined,
           ),
         ],
       ),
     );
   }
 
-  Widget _buildOtpStep() {
-    return Form(
-      key: otpFormKey,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          const Icon(
-            Icons.mark_email_read_outlined,
-            size: 75,
+  Widget _buildLinkSentStep() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const Icon(
+          Icons.mark_email_read_outlined,
+          size: 78,
+          color: primaryBlue,
+        ),
+        const SizedBox(height: 20),
+        const Text(
+          'Periksa Email Kamu',
+          textAlign: TextAlign.center,
+          style: TextStyle(fontSize: 23, fontWeight: FontWeight.bold),
+        ),
+        const SizedBox(height: 12),
+        Text(
+          'Jika alamat tersebut terdaftar, Supabase akan mengirimkan tautan untuk mengatur ulang password ke:',
+          textAlign: TextAlign.center,
+          style: TextStyle(
+            fontSize: 14,
+            height: 1.5,
+            color: Colors.grey.shade600,
+          ),
+        ),
+        const SizedBox(height: 10),
+        Text(
+          emailController.text.trim(),
+          textAlign: TextAlign.center,
+          style: const TextStyle(
             color: primaryBlue,
+            fontWeight: FontWeight.bold,
           ),
-
-          const SizedBox(height: 20),
-
-          const Text(
-            'Verifikasi Email',
-            textAlign: TextAlign.center,
+        ),
+        const SizedBox(height: 18),
+        Text(
+          'Buka email dari Supabase, tekan tombol reset password, lalu pilih Mavora ketika Android meminta aplikasi tujuan. Setelah kembali ke Mavora, masukkan password baru.',
+          textAlign: TextAlign.center,
+          style: TextStyle(
+            fontSize: 13,
+            height: 1.5,
+            color: Colors.grey.shade700,
+          ),
+        ),
+        const SizedBox(height: 12),
+        Text(
+          'Tidak melihat email? Periksa folder Spam atau coba kirim ulang setelah beberapa saat.',
+          textAlign: TextAlign.center,
+          style: TextStyle(
+            fontSize: 12,
+            height: 1.4,
+            color: Colors.orange.shade800,
+          ),
+        ),
+        const SizedBox(height: 25),
+        _primaryButton(
+          text: isSubmitting ? 'Mengirim...' : 'Kirim Ulang Tautan',
+          onPressed: isSubmitting ? null : submitEmail,
+          icon: Icons.refresh_rounded,
+        ),
+        const SizedBox(height: 8),
+        TextButton(
+          onPressed: () => setState(() => currentStep = 0),
+          child: const Text(
+            'Ganti Email',
             style: TextStyle(
-              fontSize: 23,
-              fontWeight: FontWeight.bold,
-            ),
-          ),
-
-          const SizedBox(height: 10),
-
-          Text(
-            'Masukkan 6 digit kode OTP yang nantinya dikirim ke:',
-            textAlign: TextAlign.center,
-            style: TextStyle(
-              fontSize: 14,
-              height: 1.5,
-              color: Colors.grey.shade600,
-            ),
-          ),
-
-          const SizedBox(height: 8),
-
-          Text(
-            emailController.text.trim(),
-            textAlign: TextAlign.center,
-            style: const TextStyle(
               color: primaryBlue,
-              fontWeight: FontWeight.bold,
+              fontWeight: FontWeight.w600,
             ),
           ),
-
-          const SizedBox(height: 30),
-
-          const Text(
-            'Kode OTP',
-            style: TextStyle(
-              fontWeight: FontWeight.bold,
-              fontSize: 14,
-            ),
-          ),
-
-          const SizedBox(height: 9),
-
-          TextFormField(
-            controller: otpController,
-            keyboardType: TextInputType.number,
-            maxLength: 6,
-            textAlign: TextAlign.center,
-            style: const TextStyle(
-              fontSize: 24,
-              letterSpacing: 12,
-              fontWeight: FontWeight.bold,
-            ),
-            validator: (value) {
-              if (value == null || value.trim().isEmpty) {
-                return 'Kode OTP wajib diisi';
-              }
-
-              if (value.length != 6) {
-                return 'Kode OTP harus terdiri dari 6 digit';
-              }
-
-              return null;
-            },
-            decoration: _inputDecoration(
-              hint: '000000',
-              icon: Icons.password_rounded,
-            ).copyWith(
-              counterText: '',
-            ),
-          ),
-
-          const SizedBox(height: 10),
-
-          Text(
-            'Pengiriman dan pengecekan OTP akan aktif setelah backend terhubung.',
-            textAlign: TextAlign.center,
-            style: TextStyle(
-              color: Colors.orange.shade800,
-              fontSize: 12,
-            ),
-          ),
-
-          const SizedBox(height: 25),
-
-          _primaryButton(
-            text: 'Verifikasi OTP',
-            onPressed: verifyOtp,
-            icon: Icons.verified_user_outlined,
-          ),
-
-          const SizedBox(height: 10),
-
-          TextButton(
-            onPressed: () {
-              setState(() {
-                currentStep = 0;
-              });
-            },
-            child: const Text(
-              'Ganti Email',
-              style: TextStyle(
-                color: primaryBlue,
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-          ),
-        ],
-      ),
+        ),
+      ],
     );
   }
 
@@ -911,27 +1066,16 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          const Icon(
-            Icons.password_rounded,
-            size: 75,
-            color: primaryBlue,
-          ),
-
+          const Icon(Icons.password_rounded, size: 75, color: primaryBlue),
           const SizedBox(height: 20),
-
           const Text(
             'Buat Password Baru',
             textAlign: TextAlign.center,
-            style: TextStyle(
-              fontSize: 23,
-              fontWeight: FontWeight.bold,
-            ),
+            style: TextStyle(fontSize: 23, fontWeight: FontWeight.bold),
           ),
-
           const SizedBox(height: 10),
-
           Text(
-            'Buat password baru untuk akun MAVORA kamu. Gunakan minimal 6 karakter.',
+            'Tautan pemulihan berhasil dibuka. Buat password baru untuk akun MAVORA kamu. Gunakan minimal 6 karakter.',
             textAlign: TextAlign.center,
             style: TextStyle(
               fontSize: 14,
@@ -939,19 +1083,12 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
               color: Colors.grey.shade600,
             ),
           ),
-
           const SizedBox(height: 30),
-
           const Text(
             'Password Baru',
-            style: TextStyle(
-              fontWeight: FontWeight.bold,
-              fontSize: 14,
-            ),
+            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
           ),
-
           const SizedBox(height: 9),
-
           TextFormField(
             controller: passwordController,
             obscureText: obscureNewPassword,
@@ -959,11 +1096,7 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
               if (value == null || value.isEmpty) {
                 return 'Password baru wajib diisi';
               }
-
-              if (value.length < 6) {
-                return 'Password minimal 6 karakter';
-              }
-
+              if (value.length < 6) return 'Password minimal 6 karakter';
               return null;
             },
             decoration: _inputDecoration(
@@ -971,33 +1104,22 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
               icon: Icons.lock_outline,
             ).copyWith(
               suffixIcon: IconButton(
-                onPressed: () {
-                  setState(() {
-                    obscureNewPassword = !obscureNewPassword;
-                  });
-                },
+                onPressed: () => setState(
+                  () => obscureNewPassword = !obscureNewPassword,
+                ),
                 icon: Icon(
-                  obscureNewPassword
-                      ? Icons.visibility_off
-                      : Icons.visibility,
+                  obscureNewPassword ? Icons.visibility_off : Icons.visibility,
                   color: Colors.grey,
                 ),
               ),
             ),
           ),
-
           const SizedBox(height: 20),
-
           const Text(
             'Konfirmasi Password',
-            style: TextStyle(
-              fontWeight: FontWeight.bold,
-              fontSize: 14,
-            ),
+            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
           ),
-
           const SizedBox(height: 9),
-
           TextFormField(
             controller: confirmPasswordController,
             obscureText: obscureConfirmPassword,
@@ -1005,11 +1127,9 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
               if (value == null || value.isEmpty) {
                 return 'Konfirmasi password wajib diisi';
               }
-
               if (value != passwordController.text) {
                 return 'Password tidak sama';
               }
-
               return null;
             },
             decoration: _inputDecoration(
@@ -1017,12 +1137,9 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
               icon: Icons.lock_reset_outlined,
             ).copyWith(
               suffixIcon: IconButton(
-                onPressed: () {
-                  setState(() {
-                    obscureConfirmPassword =
-                        !obscureConfirmPassword;
-                  });
-                },
+                onPressed: () => setState(
+                  () => obscureConfirmPassword = !obscureConfirmPassword,
+                ),
                 icon: Icon(
                   obscureConfirmPassword
                       ? Icons.visibility_off
@@ -1032,12 +1149,10 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
               ),
             ),
           ),
-
           const SizedBox(height: 25),
-
           _primaryButton(
-            text: 'Simpan Password Baru',
-            onPressed: changePassword,
+            text: isSubmitting ? 'Menyimpan...' : 'Simpan Password Baru',
+            onPressed: isSubmitting ? null : changePassword,
             icon: Icons.check_circle_outline,
           ),
         ],
@@ -1049,25 +1164,14 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        const Icon(
-          Icons.check_circle_rounded,
-          size: 90,
-          color: Colors.green,
-        ),
-
+        const Icon(Icons.check_circle_rounded, size: 90, color: Colors.green),
         const SizedBox(height: 22),
-
         const Text(
           'Password Berhasil Diubah!',
           textAlign: TextAlign.center,
-          style: TextStyle(
-            fontSize: 23,
-            fontWeight: FontWeight.bold,
-          ),
+          style: TextStyle(fontSize: 23, fontWeight: FontWeight.bold),
         ),
-
         const SizedBox(height: 12),
-
         Text(
           'Password akun MAVORA kamu berhasil diperbarui. Silakan masuk kembali menggunakan password baru.',
           textAlign: TextAlign.center,
@@ -1077,9 +1181,7 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
             color: Colors.grey.shade600,
           ),
         ),
-
         const SizedBox(height: 30),
-
         _primaryButton(
           text: 'Kembali ke Login',
           onPressed: backToLogin,
@@ -1095,10 +1197,7 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
   }) {
     return InputDecoration(
       hintText: hint,
-      prefixIcon: Icon(
-        icon,
-        color: primaryBlue,
-      ),
+      prefixIcon: Icon(icon, color: primaryBlue),
       filled: true,
       fillColor: lightBlue.withOpacity(0.55),
       contentPadding: const EdgeInsets.symmetric(
@@ -1111,27 +1210,21 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
       ),
       errorBorder: OutlineInputBorder(
         borderRadius: BorderRadius.circular(16),
-        borderSide: const BorderSide(
-          color: Colors.red,
-        ),
+        borderSide: const BorderSide(color: Colors.red),
       ),
       focusedBorder: OutlineInputBorder(
         borderRadius: BorderRadius.circular(16),
-        borderSide: const BorderSide(
-          color: primaryBlue,
-          width: 1.5,
-        ),
+        borderSide: const BorderSide(color: primaryBlue, width: 1.5),
       ),
     );
   }
 
   Widget _primaryButton({
     required String text,
-    required VoidCallback onPressed,
+    required VoidCallback? onPressed,
     required IconData icon,
   }) {
     return SizedBox(
-      width: double.infinity,
       height: 55,
       child: ElevatedButton(
         onPressed: onPressed,
@@ -1148,10 +1241,7 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
           children: [
             Text(
               text,
-              style: const TextStyle(
-                fontSize: 15,
-                fontWeight: FontWeight.bold,
-              ),
+              style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
             ),
             const SizedBox(width: 9),
             Icon(icon, size: 20),

@@ -59,3 +59,14 @@ app.*.map.json
 # Environment variables and secrets
 .env
 .env.*
+
+# Node.js
+node_modules/
+npm-debug.log*
+
+# Supabase local state
+supabase/.temp/
+supabase/.branches/
+
+# Allow example environment template
+!.env.example
