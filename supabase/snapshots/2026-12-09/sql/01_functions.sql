@@ -1,4 +1,4 @@
--- Snapshot 18 fungsi aplikasi pada schema public/private.
+-- Snapshot 20 fungsi aplikasi pada schema public/private.
 -- Definisi diambil melalui pg_get_functiondef pada database live.
 
 CREATE SCHEMA IF NOT EXISTS private;
@@ -71,23 +71,25 @@ $function$;
 CREATE OR REPLACE FUNCTION public.arsipkan_produk_milik_sendiri(p_id_produk uuid)
 RETURNS boolean
 LANGUAGE plpgsql
+SECURITY DEFINER
 SET search_path TO ''
 AS $function$
 DECLARE
-  v_jumlah integer;
+    v_user uuid := auth.uid();
+    v_jumlah integer;
 BEGIN
-  IF auth.uid() IS NULL OR NOT private.akun_aktif() THEN
-    RAISE EXCEPTION 'Sesi mahasiswa aktif diperlukan.';
-  END IF;
+    IF v_user IS NULL OR NOT private.akun_aktif() THEN
+        RAISE EXCEPTION 'Sesi mahasiswa aktif diperlukan.';
+    END IF;
 
-  UPDATE public.produk
-     SET status_produk = 'nonaktif',
-         diperbarui_pada = pg_catalog.now()
-   WHERE id_produk = p_id_produk
-     AND id_mahasiswa = auth.uid();
+    UPDATE public.produk
+       SET status_produk = 'nonaktif',
+           diperbarui_pada = pg_catalog.now()
+     WHERE id_produk = p_id_produk
+       AND id_mahasiswa = v_user;
 
-  GET DIAGNOSTICS v_jumlah = ROW_COUNT;
-  RETURN v_jumlah = 1;
+    GET DIAGNOSTICS v_jumlah = ROW_COUNT;
+    RETURN v_jumlah = 1;
 END;
 $function$;
 COMMENT ON FUNCTION public.arsipkan_produk_milik_sendiri(uuid) IS 'Mengarsipkan produk milik mahasiswa dengan mengubah status menjadi nonaktif. Baris produk tidak dihapus agar riwayat pesanan dan percakapan tetap utuh.';
@@ -466,6 +468,158 @@ END;
 $function$;
 COMMENT ON FUNCTION public.mavora_filter_product_forbidden_words() IS 'Fungsi pemicu yang menolak penyimpanan produk jika nama atau deskripsi mengandung kata terlarang.';
 
+CREATE OR REPLACE FUNCTION public.mavora_set_product_status(p_id_produk uuid, p_status text)
+RETURNS boolean
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path TO ''
+AS $function$
+DECLARE
+    v_user uuid := auth.uid();
+    v_pemilik uuid;
+    v_stok_sebelum integer;
+BEGIN
+    IF v_user IS NULL OR NOT private.akun_aktif() THEN
+        RAISE EXCEPTION 'Sesi mahasiswa aktif diperlukan.';
+    END IF;
+
+    IF p_status IS NULL OR p_status NOT IN ('tersedia', 'terjual', 'nonaktif') THEN
+        RAISE EXCEPTION 'Status produk tidak valid.';
+    END IF;
+
+    SELECT p.id_mahasiswa, p.stok
+      INTO v_pemilik, v_stok_sebelum
+      FROM public.produk AS p
+     WHERE p.id_produk = p_id_produk
+     FOR UPDATE;
+
+    IF NOT FOUND OR v_pemilik IS DISTINCT FROM v_user THEN
+        RAISE EXCEPTION 'Produk tidak ditemukan atau bukan milikmu.';
+    END IF;
+
+    IF p_status = 'tersedia' AND v_stok_sebelum <= 0 THEN
+        RAISE EXCEPTION 'Produk tidak dapat diaktifkan karena stok masih kosong.';
+    END IF;
+
+    IF p_status = 'terjual' AND v_stok_sebelum > 0 THEN
+        UPDATE public.produk
+           SET stok = 0,
+               status_produk = 'terjual',
+               diperbarui_pada = pg_catalog.now()
+         WHERE id_produk = p_id_produk
+           AND id_mahasiswa = v_user;
+
+        INSERT INTO public.riwayat_stok (
+            id_produk,
+            id_mahasiswa,
+            jenis_perubahan,
+            jumlah_perubahan,
+            stok_sebelum,
+            stok_sesudah,
+            catatan
+        )
+        VALUES (
+            p_id_produk,
+            v_user,
+            'penyesuaian',
+            -v_stok_sebelum,
+            v_stok_sebelum,
+            0,
+            'Produk ditandai terjual dari pengelolaan produk.'
+        );
+    ELSE
+        UPDATE public.produk
+           SET status_produk = p_status,
+               diperbarui_pada = pg_catalog.now()
+         WHERE id_produk = p_id_produk
+           AND id_mahasiswa = v_user;
+    END IF;
+
+    RETURN TRUE;
+END;
+$function$;
+
+CREATE OR REPLACE FUNCTION public.mavora_update_product_details(p_id_produk uuid, p_id_kategori uuid, p_nama_produk text, p_deskripsi text, p_harga numeric, p_kondisi text, p_lokasi_cod text)
+RETURNS boolean
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path TO ''
+AS $function$
+DECLARE
+    v_user uuid := auth.uid();
+    v_pemilik uuid;
+    v_nama text;
+    v_deskripsi text;
+BEGIN
+    IF v_user IS NULL OR NOT private.akun_aktif() THEN
+        RAISE EXCEPTION 'Sesi mahasiswa aktif diperlukan.';
+    END IF;
+
+    SELECT p.id_mahasiswa
+      INTO v_pemilik
+      FROM public.produk AS p
+     WHERE p.id_produk = p_id_produk
+     FOR UPDATE;
+
+    IF NOT FOUND OR v_pemilik IS DISTINCT FROM v_user THEN
+        RAISE EXCEPTION 'Produk tidak ditemukan atau bukan milikmu.';
+    END IF;
+
+    IF p_harga IS NULL OR p_harga < 1000 THEN
+        RAISE EXCEPTION 'Harga produk minimal Rp1.000.';
+    END IF;
+
+    IF p_kondisi IS NULL OR p_kondisi NOT IN (
+        'baru', 'bekas', 'bekas_seperti_baru',
+        'bekas_kondisi_baik', 'bekas_mulus', 'tidak_memiliki_kondisi'
+    ) THEN
+        RAISE EXCEPTION 'Kondisi produk tidak valid.';
+    END IF;
+
+    IF p_lokasi_cod IS NULL OR p_lokasi_cod NOT IN (
+        'dompak', 'senggarang', 'dirumah'
+    ) THEN
+        RAISE EXCEPTION 'Lokasi COD tidak valid.';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+          FROM public.kategori AS k
+         WHERE k.id_kategori = p_id_kategori
+           AND k.status = 'aktif'
+    ) THEN
+        RAISE EXCEPTION 'Kategori produk tidak tersedia.';
+    END IF;
+
+    v_nama := pg_catalog.btrim(coalesce(p_nama_produk, ''));
+    v_deskripsi := pg_catalog.btrim(coalesce(p_deskripsi, ''));
+
+    IF v_nama = '' THEN
+        RAISE EXCEPTION 'Nama produk wajib diisi.';
+    END IF;
+
+    IF v_deskripsi = '' OR pg_catalog.char_length(v_deskripsi) > 1000 THEN
+        RAISE EXCEPTION 'Deskripsi produk wajib diisi dan maksimal 1.000 karakter.';
+    END IF;
+
+    PERFORM private.tolak_jika_mengandung_kata_terlarang(v_nama);
+    PERFORM private.tolak_jika_mengandung_kata_terlarang(v_deskripsi);
+
+    UPDATE public.produk
+       SET id_kategori = p_id_kategori,
+           nama_produk = v_nama,
+           deskripsi = v_deskripsi,
+           harga = p_harga,
+           kondisi = p_kondisi,
+           lokasi_cod = p_lokasi_cod,
+           diperbarui_pada = pg_catalog.now()
+     WHERE id_produk = p_id_produk
+       AND id_mahasiswa = v_user;
+
+    RETURN TRUE;
+END;
+$function$;
+
 CREATE OR REPLACE FUNCTION public.perbarui_ringkasan_percakapan_setelah_pesan_dihapus()
 RETURNS trigger
 LANGUAGE plpgsql
@@ -509,28 +663,41 @@ SECURITY DEFINER
 SET search_path TO 'pg_catalog'
 AS $function$
 DECLARE
-  cmd record;
-  tbl name;
+    cmd record;
+    v_nama_tabel name;
 BEGIN
-  FOR cmd IN
-    SELECT *
-    FROM pg_event_trigger_ddl_commands()
-    WHERE command_tag IN ('CREATE TABLE', 'CREATE TABLE AS', 'SELECT INTO')
-      AND object_type IN ('table','partitioned table')
-  LOOP
-     IF cmd.schema_name IS NOT NULL AND cmd.schema_name IN ('public') AND cmd.schema_name NOT IN ('pg_catalog','information_schema') AND cmd.schema_name NOT LIKE 'pg_toast%' AND cmd.schema_name NOT LIKE 'pg_temp%' THEN
-      BEGIN
-        SELECT c.relname INTO tbl FROM pg_catalog.pg_class c WHERE c.oid = cmd.objid;
-        EXECUTE format('alter table if exists %I.%I enable row level security', cmd.schema_name, tbl);
-        RAISE LOG 'rls_auto_enable: enabled RLS on %', cmd.object_identity;
-      EXCEPTION
-        WHEN OTHERS THEN
-          RAISE LOG 'rls_auto_enable: failed to enable RLS on %', cmd.object_identity;
-      END;
-     ELSE
-        RAISE LOG 'rls_auto_enable: skip % (either system schema or not in enforced list: %.)', cmd.object_identity, cmd.schema_name;
-     END IF;
-  END LOOP;
+    FOR cmd IN
+        SELECT *
+        FROM pg_catalog.pg_event_trigger_ddl_commands()
+        WHERE command_tag IN ('CREATE TABLE', 'CREATE TABLE AS', 'SELECT INTO')
+          AND object_type IN ('table', 'partitioned table')
+    LOOP
+        IF cmd.schema_name = 'public' THEN
+            SELECT c.relname
+              INTO v_nama_tabel
+              FROM pg_catalog.pg_class AS c
+             WHERE c.oid = cmd.objid
+               AND c.relkind IN ('r', 'p');
+
+            IF v_nama_tabel IS NULL THEN
+                RAISE EXCEPTION
+                    'Gagal menemukan tabel public untuk objek DDL: % (OID: %)',
+                    cmd.object_identity, cmd.objid;
+            END IF;
+
+            EXECUTE pg_catalog.format(
+                'ALTER TABLE %I.%I ENABLE ROW LEVEL SECURITY',
+                cmd.schema_name,
+                v_nama_tabel
+            );
+
+            RAISE LOG 'rls_auto_enable: RLS aktif pada %.%',
+                cmd.schema_name, v_nama_tabel;
+        ELSE
+            RAISE LOG 'rls_auto_enable: melewati objek % pada schema %',
+                cmd.object_identity, cmd.schema_name;
+        END IF;
+    END LOOP;
 END;
 $function$;
 COMMENT ON FUNCTION public.rls_auto_enable() IS 'Fungsi pemicu peristiwa DDL yang otomatis mengaktifkan RLS pada tabel baru di skema public. Terpasang sebagai event trigger ensure_rls.';
@@ -610,6 +777,10 @@ REVOKE ALL ON FUNCTION public.mavora_create_product(uuid, text, text, numeric, i
 GRANT EXECUTE ON FUNCTION public.mavora_create_product(uuid, text, text, numeric, integer, text, text) TO authenticated, service_role;
 REVOKE ALL ON FUNCTION public.mavora_filter_product_forbidden_words() FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.mavora_filter_product_forbidden_words() TO service_role;
+REVOKE ALL ON FUNCTION public.mavora_set_product_status(uuid, text) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.mavora_set_product_status(uuid, text) TO authenticated, service_role;
+REVOKE ALL ON FUNCTION public.mavora_update_product_details(uuid, uuid, text, text, numeric, text, text) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.mavora_update_product_details(uuid, uuid, text, text, numeric, text, text) TO authenticated, service_role;
 REVOKE ALL ON FUNCTION public.perbarui_ringkasan_percakapan_setelah_pesan_dihapus() FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.perbarui_ringkasan_percakapan_setelah_pesan_dihapus() TO service_role;
 REVOKE ALL ON FUNCTION public.rls_auto_enable() FROM PUBLIC, anon, authenticated, service_role;
