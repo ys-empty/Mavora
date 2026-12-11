@@ -4,7 +4,6 @@ import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 
 import 'profil_toko_screen.dart';
-import 'services/mavora_data_service.dart';
 import 'core/mavora_image.dart';
 
 const Color profilBlue = Color(0xFF0875E8);
@@ -12,6 +11,8 @@ const Color profilLightBlue = Color(0xFFDCEEFF);
 
 class ProfilSayaScreen extends StatefulWidget {
   final List<Map<String, dynamic>> products;
+  final List<Map<String, dynamic>> favoriteProducts;
+  final Function(Map<String, dynamic>)? onOpenFavorite;
   final Function(Map<String, dynamic>)? onOpenProduct;
   final VoidCallback? onLogout;
   final Future<Map<String, dynamic>> Function(Map<String, dynamic>)? onProfileChanged;
@@ -21,6 +22,8 @@ class ProfilSayaScreen extends StatefulWidget {
   const ProfilSayaScreen({
     super.key,
     this.products = const [],
+    this.favoriteProducts = const [],
+    this.onOpenFavorite,
     this.onOpenProduct,
     this.onLogout,
     this.onProfileChanged,
@@ -61,48 +64,14 @@ class _ProfilSayaScreenState extends State<ProfilSayaScreen> {
   int get jumlahProdukAktif =>
       widget.products.where((product) => product['status'] == 'Tersedia').length;
 
-  int pengikut = 0;
-  int mengikuti = 0;
-  bool loadingSocial = true;
-
-  // Diisi dari ringkasan ulasan penjual pada Supabase.
-  final Map<int, int> ratingCounts = {5: 0, 4: 0, 3: 0, 2: 0, 1: 0};
-  bool loadingRating = true;
-
   @override
   void initState() {
     super.initState();
     _applySellerProfile(widget.sellerProfile);
     _applyPersonalProfile(widget.profileData);
-    _loadSellerRating();
   }
 
-  Future<void> _loadSellerRating() async {
-    final service = MavoraDataService();
-    try {
-      final counts = await service.loadSellerRatingCounts();
-      if (!mounted) return;
-      setState(() {
-        ratingCounts
-          ..clear()
-          ..addAll(counts);
-        loadingRating = false;
-      });
-    } catch (_) {
-      if (mounted) setState(() => loadingRating = false);
-    }
-    try {
-      final social = await service.loadSocialCounts();
-      if (!mounted) return;
-      setState(() {
-        pengikut = social['pengikut'] ?? 0;
-        mengikuti = social['mengikuti'] ?? 0;
-        loadingSocial = false;
-      });
-    } catch (_) {
-      if (mounted) setState(() => loadingSocial = false);
-    }
-  }
+
 
   @override
   void didUpdateWidget(covariant ProfilSayaScreen oldWidget) {
@@ -275,7 +244,7 @@ class _ProfilSayaScreenState extends State<ProfilSayaScreen> {
         latitudeToko = (saved['latitude'] as num?)?.toDouble();
         longitudeToko = (saved['longitude'] as num?)?.toDouble();
       });
-    } catch (error) {
+      } catch (error) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('Gagal menyimpan toko: $error')),
@@ -325,15 +294,10 @@ class _ProfilSayaScreenState extends State<ProfilSayaScreen> {
                 },
               ),
               const SizedBox(height: 10),
-              _menuItem(
-                Icons.star_outline,
-                'Beri Ulasan Aplikasi',
-                'Bagikan pengalaman menggunakan MAVORA',
-                () {
-                  Navigator.pop(sheetContext);
-                  bukaDialogUlasan();
-                },
-              ),
+              _menuItem(Icons.menu_book_outlined, 'Panduan Pengguna', 'Pelajari cara menggunakan MAVORA', () {
+                Navigator.pop(sheetContext);
+                Navigator.push(context, MaterialPageRoute(builder: (_) => const UserGuidePage()));
+              }),
               const SizedBox(height: 10),
               _menuItem(
                 Icons.logout,
@@ -374,167 +338,6 @@ class _ProfilSayaScreenState extends State<ProfilSayaScreen> {
     );
   }
 
-  void bukaDialogUlasan() {
-    int pilihan = 0;
-    showDialog<void>(
-      context: context,
-      builder: (dialogContext) => StatefulBuilder(
-        builder: (context, setDialogState) => AlertDialog(
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(22),
-          ),
-          title: const Row(
-            children: [
-              Icon(Icons.star, color: profilBlue),
-              SizedBox(width: 10),
-              Text('Beri Kami Penilaian', style: TextStyle(fontSize: 17)),
-            ],
-          ),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Text(
-                'Seberapa puas Anda menggunakan MAVORA?',
-                textAlign: TextAlign.center,
-              ),
-              const SizedBox(height: 18),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: List.generate(
-                  5,
-                  (index) => IconButton(
-                    visualDensity: VisualDensity.compact,
-                    onPressed: () => setDialogState(() => pilihan = index + 1),
-                    icon: Icon(
-                      index < pilihan ? Icons.star : Icons.star_border,
-                      color: const Color(0xFFFFB52E),
-                      size: 34,
-                    ),
-                  ),
-                ),
-              ),
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(dialogContext),
-              child: const Text('Nanti Saja'),
-            ),
-            ElevatedButton(
-              onPressed: pilihan == 0
-                  ? null
-                  : () async {
-                      final rating = pilihan;
-                      try {
-                        await MavoraDataService().submitAppRating(rating);
-                      } catch (error) {
-                        if (mounted) {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(content: Text('Penilaian gagal dikirim: $error')),
-                          );
-                        }
-                        return;
-                      }
-                      if (!dialogContext.mounted) return;
-                      Navigator.pop(dialogContext);
-
-                      String judul;
-                      String pesan;
-
-                      switch (rating) {
-                        case 1:
-                          judul = 'Mohon Maaf';
-                          pesan =
-                              'Mohon maaf atas pengalaman yang kurang menyenangkan. Terima kasih atas penilaian dan masukan yang diberikan. MAVORA akan terus berusaha menjadi lebih baik.';
-                          break;
-                        case 2:
-                          judul = 'Terima Kasih atas Masukannya';
-                          pesan =
-                              'Mohon maaf jika MAVORA belum memenuhi harapan. Terima kasih sudah memberikan penilaian. Masukan ini akan menjadi bahan evaluasi kami.';
-                          break;
-                        case 3:
-                          judul = 'Terima Kasih';
-                          pesan =
-                              'Terima kasih sudah memberikan penilaian dan masukan untuk MAVORA. Kami akan terus melakukan pengembangan agar pengalaman menggunakan aplikasi semakin baik.';
-                          break;
-                        case 4:
-                          judul = 'Terima Kasih!';
-                          pesan =
-                              'Terima kasih atas penilaian positif yang diberikan. Senang mengetahui MAVORA dapat memberikan pengalaman yang baik.';
-                          break;
-                        case 5:
-                          judul = 'Terima Kasih Banyak!';
-                          pesan =
-                              'Terima kasih atas dukungan dan kepercayaan terhadap MAVORA. Kami senang aplikasi ini disukai dan akan terus berusaha memberikan layanan terbaik.';
-                          break;
-                        default:
-                          judul = 'Terima Kasih';
-                          pesan = 'Terima kasih atas penilaian untuk MAVORA.';
-                      }
-
-                      if (!mounted) return;
-
-                      showDialog<void>(
-                        context: context,
-                        builder: (resultContext) => AlertDialog(
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(22),
-                          ),
-                          title: Row(
-                            children: [
-                              const Icon(
-                                Icons.check_circle_outline,
-                                color: profilBlue,
-                              ),
-                              const SizedBox(width: 10),
-                              Expanded(
-                                child: Text(
-                                  judul,
-                                  style: const TextStyle(fontSize: 18),
-                                ),
-                              ),
-                            ],
-                          ),
-                          content: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Row(
-                                mainAxisAlignment: MainAxisAlignment.center,
-                                children: List.generate(
-                                  5,
-                                  (index) => Icon(
-                                    index < rating
-                                        ? Icons.star
-                                        : Icons.star_border,
-                                    color: const Color(0xFFFFB52E),
-                                    size: 28,
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(height: 16),
-                              Text(
-                                pesan,
-                                textAlign: TextAlign.center,
-                              ),
-                            ],
-                          ),
-                          actions: [
-                            ElevatedButton(
-                              onPressed: () => Navigator.pop(resultContext),
-                              child: const Text('Tutup'),
-                            ),
-                          ],
-                        ),
-                      );
-                    },
-              child: const Text('Kirim Penilaian'),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
   void bukaDialogLogout() {
     showDialog<void>(
       context: context,
@@ -572,23 +375,6 @@ class _ProfilSayaScreenState extends State<ProfilSayaScreen> {
   }
 
 
-  double get totalRating {
-    int total = 0;
-    int jumlah = 0;
-
-    ratingCounts.forEach((star, count) {
-      total += star * count;
-      jumlah += count;
-    });
-
-    if (jumlah == 0) return 0;
-    return total / jumlah;
-  }
-
-  int get totalUlasan {
-    return ratingCounts.values.fold(0, (a, b) => a + b);
-  }
-
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -620,6 +406,8 @@ class _ProfilSayaScreenState extends State<ProfilSayaScreen> {
           _buildProfileHeader(),
           const SizedBox(height: 14),
           if (sudahPunyaToko) _buildSellerView() else _buildBuyerView(),
+          const SizedBox(height: 20),
+          _buildFavorites(),
         ],
       ),
     );
@@ -870,23 +658,7 @@ class _ProfilSayaScreenState extends State<ProfilSayaScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Container(
-          padding: const EdgeInsets.symmetric(vertical: 18),
-          decoration: BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.circular(17),
-          ),
-          child: Row(
-            children: [
-              _socialStat('Produk', jumlahProduk),
-              _verticalDivider(),
-              _socialStat('Pengikut', loadingSocial ? null : pengikut),
-              _verticalDivider(),
-              _socialStat('Mengikuti', loadingSocial ? null : mengikuti),
-            ],
-          ),
-        ),
-        const SizedBox(height: 22),
+        const SizedBox(height: 2),
         const Text(
           'Aktivitas Saya',
           style: TextStyle(fontWeight: FontWeight.bold, fontSize: 17),
@@ -911,22 +683,9 @@ class _ProfilSayaScreenState extends State<ProfilSayaScreen> {
                 'Terjual',
                 jumlahTerjual.toString(),
               ),
-              _verticalDivider(),
-              _activityStat(
-                Icons.star_outline,
-                'Ulasan',
-                totalRating.toStringAsFixed(1),
-              ),
             ],
           ),
         ),
-        const SizedBox(height: 23),
-        const Text(
-          'Penilaian Pembeli',
-          style: TextStyle(fontWeight: FontWeight.bold, fontSize: 17),
-        ),
-        const SizedBox(height: 12),
-        _buildRatingCard(),
         const SizedBox(height: 23),
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -947,100 +706,52 @@ class _ProfilSayaScreenState extends State<ProfilSayaScreen> {
     );
   }
 
-  Widget _buildRatingCard() {
-    return Container(
-      padding: const EdgeInsets.all(18),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(17),
-      ),
-      child: Column(
-        children: [
-          Row(
-            children: [
-              Column(
-                children: [
-                  Text(
-                    loadingRating ? '—' : totalRating.toStringAsFixed(1),
-                    style: const TextStyle(
-                      fontSize: 36,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                  Row(
-                    children: List.generate(
-                      5,
-                      (_) => const Icon(
-                        Icons.star,
-                        color: Colors.amber,
-                        size: 15,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 5),
-                  Text(
-                    loadingRating ? 'Memuat ulasan...' : '$totalUlasan ulasan',
-                    style: const TextStyle(fontSize: 11, color: Colors.grey),
-                  ),
-                ],
-              ),
-              const SizedBox(width: 25),
-              Expanded(
-                child: Column(
-                  children: List.generate(5, (index) {
-                    final star = 5 - index;
-                    final count = ratingCounts[star] ?? 0;
-                    final fraction =
-                        totalUlasan == 0 ? 0.0 : count / totalUlasan;
-                    return Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 3),
-                      child: Row(
-                        children: [
-                          Text('$star', style: const TextStyle(fontSize: 11)),
-                          const SizedBox(width: 4),
-                          const Icon(Icons.star, color: Colors.amber, size: 13),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: ClipRRect(
-                              borderRadius: BorderRadius.circular(8),
-                              child: LinearProgressIndicator(
-                                value: fraction,
-                                minHeight: 7,
-                                backgroundColor: Colors.grey.shade200,
-                                color: Colors.amber,
-                              ),
-                            ),
+  Widget _buildFavorites() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Text('Favorit Saya', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 17)),
+        const SizedBox(height: 10),
+        if (widget.favoriteProducts.isEmpty)
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(18),
+            decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(16)),
+            child: const Text('Produk favorit yang kamu simpan akan muncul di sini.', style: TextStyle(color: Colors.grey)),
+          )
+        else
+          ...widget.favoriteProducts.map((product) {
+            final images = product['images'] as List? ?? const [];
+            final imagePath = images.isNotEmpty ? images.first.toString() : '';
+            return Card(
+              color: Colors.white,
+              elevation: 0,
+              margin: const EdgeInsets.only(bottom: 10),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(15)),
+              child: ListTile(
+                contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                leading: ClipRRect(
+                  borderRadius: BorderRadius.circular(10),
+                  child: SizedBox(
+                    width: 62,
+                    height: 62,
+                    child: imagePath.isEmpty
+                        ? const ColoredBox(color: profilLightBlue, child: Icon(Icons.shopping_bag_outlined, color: profilBlue))
+                        : Image(
+                            image: mavoraImageProvider(imagePath),
+                            fit: BoxFit.cover,
+                            errorBuilder: (_, __, ___) => const ColoredBox(color: profilLightBlue, child: Icon(Icons.shopping_bag_outlined, color: profilBlue)),
                           ),
-                          const SizedBox(width: 7),
-                          SizedBox(
-                            width: 20,
-                            child: Text(
-                              '$count',
-                              textAlign: TextAlign.end,
-                              style: const TextStyle(
-                                fontSize: 10,
-                                color: Colors.grey,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    );
-                  }),
+                  ),
                 ),
+                title: Text(product['name']?.toString() ?? 'Produk', maxLines: 1, overflow: TextOverflow.ellipsis),
+                subtitle: Text(product['price']?.toString() ?? ''),
+                trailing: const Icon(Icons.favorite, color: Colors.pink),
+                onTap: widget.onOpenFavorite == null ? null : () => widget.onOpenFavorite!(product),
               ),
-            ],
-          ),
-          const SizedBox(height: 15),
-          const Divider(),
-          const SizedBox(height: 5),
-          const Text(
-            'Ulasan pembeli akan muncul setelah transaksi selesai.',
-            textAlign: TextAlign.center,
-            style: TextStyle(color: Colors.grey, fontSize: 11, height: 1.5),
-          ),
-        ],
-      ),
+            );
+          }),
+      ],
     );
   }
 
@@ -1104,7 +815,7 @@ class _ProfilSayaScreenState extends State<ProfilSayaScreen> {
         final isSold = product['status'] == 'Terjual';
         return InkWell(
           borderRadius: BorderRadius.circular(15),
-          onTap: isSold || widget.onOpenProduct == null
+          onTap: widget.onOpenProduct == null
               ? null
               : () => widget.onOpenProduct!(product),
           child: Container(
@@ -1229,21 +940,6 @@ class _ProfilSayaScreenState extends State<ProfilSayaScreen> {
           ),
         );
       },
-    );
-  }
-
-  Widget _socialStat(String label, int? value) {
-    return Expanded(
-      child: Column(
-        children: [
-          Text(
-            value?.toString() ?? '—',
-            style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
-          ),
-          const SizedBox(height: 4),
-          Text(label, style: const TextStyle(fontSize: 11, color: Colors.grey)),
-        ],
-      ),
     );
   }
 
@@ -1495,4 +1191,23 @@ class _EditProfilAkunPageState extends State<EditProfilAkunPage> {
       ),
     );
   }
+}
+
+
+class UserGuidePage extends StatelessWidget {
+  const UserGuidePage({super.key});
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(title: const Text('Panduan Pengguna')),
+    body: ListView(padding: const EdgeInsets.all(18), children: const [
+      Text('Panduan MAVORA', style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold)),
+      SizedBox(height: 14),
+      ListTile(leading: Icon(Icons.search), title: Text('Cari produk'), subtitle: Text('Gunakan pencarian dan kategori untuk menemukan kebutuhan mahasiswa UMRAH.')),
+      ListTile(leading: Icon(Icons.storefront), title: Text('Toko'), subtitle: Text('Lihat daftar toko dan cari nama toko melalui kolom pencarian.')),
+      ListTile(leading: Icon(Icons.chat), title: Text('Chat'), subtitle: Text('Hubungi penjual melalui percakapan untuk bertanya tentang produk.')),
+      ListTile(leading: Icon(Icons.add_box), title: Text('Jual produk'), subtitle: Text('Lengkapi nama, harga minimal Rp1.000, kategori, kondisi, lokasi COD, deskripsi, dan foto produk.')),
+      ListTile(leading: Icon(Icons.person), title: Text('Profil'), subtitle: Text('Kelola data akun, toko, produk milikmu, dan daftar favorit.')),
+      ListTile(leading: Icon(Icons.handshake), title: Text('Transaksi'), subtitle: Text('Transaksi dilakukan secara COD di lingkungan kampus.')),
+    ]),
+  );
 }

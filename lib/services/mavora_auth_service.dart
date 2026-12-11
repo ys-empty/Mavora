@@ -126,7 +126,7 @@ class MavoraAuthService {
   Future<Map<String, dynamic>?> getStudentProfile(String userId) async {
     final result = await _client
         .from('mahasiswa')
-        .select('id, nim, nama, email, prodi, nomor_whatsapp, status')
+        .select('id, nim, nama, email, nomor_whatsapp, status')
         .eq('id', userId)
         .maybeSingle();
 

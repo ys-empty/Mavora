@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../core/mavora_supabase.dart';
+import '../core/product_policy.dart';
 
 /// Akses data marketplace Mavora.
 /// Semua operasi berjalan sebagai pengguna yang sedang login sehingga RLS
@@ -145,6 +146,62 @@ class MavoraDataService {
     };
   }
 
+  Future<List<Map<String, dynamic>>> loadStoreDirectory() async {
+    final rows = await _client.from('toko').select(
+      'id_toko,id_mahasiswa,nama_toko,bio,nomor_whatsapp,alamat,foto_toko_path,status'
+    ).eq('status', 'aktif').order('nama_toko');
+    final stores = List<Map<String, dynamic>>.from(rows);
+    if (stores.isEmpty) return [];
+    final followedRows = await _client.from('pengikut_toko').select('id_toko').eq('id_mahasiswa', userId);
+    final followed = List<Map<String, dynamic>>.from(followedRows).map((r) => r['id_toko'].toString()).toSet();
+    return stores.map((store) => {
+      ...store,
+      'fotoToko': _publicUrl(store['foto_toko_path']?.toString()),
+      'isFollowed': followed.contains(store['id_toko'].toString()),
+    }).toList();
+  }
+
+  Future<Map<String, dynamic>> loadPublicStoreProfile(String storeId) async {
+    final store = await _client.from('toko').select(
+      'id_toko,id_mahasiswa,nama_toko,bio,nomor_whatsapp,alamat,foto_toko_path,status'
+    ).eq('id_toko', storeId).single();
+
+    final ownerId = store['id_mahasiswa'].toString();
+    final ownerProfile = await _client.from('profil_pengguna')
+        .select('username').eq('id_mahasiswa', ownerId).maybeSingle();
+    final followerRows = await _client.from('pengikut_toko')
+        .select('id_mahasiswa').eq('id_toko', storeId);
+    final followingRows = await _client.from('pengikut_toko')
+        .select('id_toko').eq('id_mahasiswa', ownerId);
+    final catalog = await loadCatalogProducts();
+    final sellerProducts = catalog.where((product) =>
+      product['id_mahasiswa']?.toString() == ownerId &&
+      product['status_produk'] == 'tersedia'
+    ).toList();
+
+    final myFollowRows = await _client.from('pengikut_toko')
+        .select('id_toko').eq('id_mahasiswa', userId).eq('id_toko', storeId);
+
+    return {
+      ...store,
+      'fotoToko': _publicUrl(store['foto_toko_path']?.toString()),
+      'username': ownerProfile?['username'] ?? '',
+      'pengikut': List<Map<String, dynamic>>.from(followerRows).length,
+      'mengikuti': List<Map<String, dynamic>>.from(followingRows).length,
+      'isFollowed': List<Map<String, dynamic>>.from(myFollowRows).isNotEmpty,
+      'isOwner': ownerId == userId,
+      'products': sellerProducts,
+    };
+  }
+
+  Future<void> toggleFollowStore(String storeId, bool follow) async {
+    if (follow) {
+      await _client.from('pengikut_toko').insert({'id_mahasiswa': userId, 'id_toko': storeId});
+    } else {
+      await _client.from('pengikut_toko').delete().eq('id_mahasiswa', userId).eq('id_toko', storeId);
+    }
+  }
+
   Future<List<Map<String, dynamic>>> loadCategories() async {
     final rows = await _client
         .from('kategori')
@@ -190,6 +247,7 @@ class MavoraDataService {
       'id': id,
       'id_produk': id,
       'id_mahasiswa': row['id_mahasiswa'],
+      'id_toko': row['id_toko'],
       'id_kategori': row['id_kategori'],
       'name': row['nama_produk'] ?? '',
       'price': _rupiah(row['harga']),
@@ -216,6 +274,51 @@ class MavoraDataService {
     };
   }
 
+  /// Mengisi id_toko dari relasi pemilik produk jika view katalog tidak
+  /// menyertakan id_toko. Relasi toko yang benar adalah toko.id_mahasiswa.
+  Future<List<Map<String, dynamic>>> _attachMissingStoreIds(
+    List<Map<String, dynamic>> products,
+  ) async {
+    final needsLookup = products.where((product) {
+      final storeId = (product['id_toko'] ?? '').toString().trim();
+      final ownerId = (product['id_mahasiswa'] ?? '').toString().trim();
+      return storeId.isEmpty && ownerId.isNotEmpty;
+    }).toList();
+    if (needsLookup.isEmpty) return products;
+
+    final ownerIds = needsLookup
+        .map((product) => product['id_mahasiswa'].toString())
+        .toSet()
+        .toList();
+
+    try {
+      final rows = await _client.from('toko')
+          .select('id_toko,id_mahasiswa')
+          .inFilter('id_mahasiswa', ownerIds);
+      final storeByOwner = <String, String>{};
+      for (final row in List<Map<String, dynamic>>.from(rows)) {
+        final ownerId = (row['id_mahasiswa'] ?? '').toString();
+        final storeId = (row['id_toko'] ?? '').toString();
+        if (ownerId.isNotEmpty && storeId.isNotEmpty) {
+          storeByOwner[ownerId] = storeId;
+        }
+      }
+
+      return products.map((product) {
+        final existingId = (product['id_toko'] ?? '').toString().trim();
+        if (existingId.isNotEmpty) return product;
+        final ownerId = (product['id_mahasiswa'] ?? '').toString();
+        final resolvedId = storeByOwner[ownerId];
+        if (resolvedId == null) return product;
+        return {...product, 'id_toko': resolvedId};
+      }).toList();
+    } catch (_) {
+      // Jangan gagalkan pemuatan katalog jika kebijakan RLS tidak
+      // mengizinkan lookup toko; UI tetap dapat menampilkan produk.
+      return products;
+    }
+  }
+
   Future<List<Map<String, dynamic>>> loadCatalogProducts() async {
     final rows = await _client
         .from('view_katalog_produk')
@@ -224,10 +327,11 @@ class MavoraDataService {
     final products = List<Map<String, dynamic>>.from(rows);
     final ids = products.map((p) => p['id_produk'].toString()).toList();
     final grouped = _groupImages(await _loadImages(ids));
-    return products.map((p) => _mapProduct(
+    final mapped = products.map((p) => _mapProduct(
       p,
       grouped[p['id_produk'].toString()] ?? const [],
     )).toList();
+    return _attachMissingStoreIds(mapped);
   }
 
   Future<List<Map<String, dynamic>>> loadMyProducts({Map<String, dynamic>? sellerFallback}) async {
@@ -256,6 +360,43 @@ class MavoraDataService {
       };
       return _mapProduct(row, grouped[p['id_produk'].toString()] ?? const [], sellerFallback: sellerFallback);
     }).toList();
+  }
+
+  /// Memuat satu produk berdasarkan ID dari katalog publik yang dapat diakses
+  /// pengguna login, lalu mengubahnya ke bentuk Map yang dipakai UI MAVORA.
+  Future<Map<String, dynamic>> loadProductById(String productId) async {
+    final row = await _client
+        .from('view_katalog_produk')
+        .select()
+        .eq('id_produk', productId)
+        .maybeSingle();
+
+    if (row == null) {
+      throw const FormatException(
+        'Produk tidak ditemukan atau sudah tidak tersedia di katalog.',
+      );
+    }
+
+    final images = await _loadImages([productId]);
+    final product = _mapProduct(
+      Map<String, dynamic>.from(row),
+      images,
+    );
+    final resolved = await _attachMissingStoreIds([product]);
+    return resolved.first;
+  }
+
+  Future<void> deleteProduct(String productId) async {
+    final rows = await _client.from('gambar_produk').select('storage_path').eq('id_produk', productId);
+    final paths = List<Map<String, dynamic>>.from(rows)
+        .map((row) => row['storage_path'].toString()).where((path) => path.isNotEmpty).toList();
+    await _client.from('produk').delete()
+        .eq('id_produk', productId)
+        .eq('id_mahasiswa', userId);
+    if (paths.isNotEmpty) {
+      try { await _client.storage.from(bucket).remove(paths); }
+      catch (_) { /* Product row is already removed; orphan cleanup can be retried separately. */ }
+    }
   }
 
   Future<int> incrementProductView(String productId) async {
@@ -318,7 +459,7 @@ class MavoraDataService {
   double _parsePrice(dynamic value) {
     final digits = value.toString().replaceAll(RegExp(r'[^0-9]'), '');
     final parsed = double.tryParse(digits);
-    if (parsed == null || parsed <= 0) throw const FormatException('Harga produk tidak valid.');
+    if (parsed == null || parsed < ProductPolicy.minimumPrice) throw const FormatException('Harga minimal produk adalah Rp1.000.');
     return parsed;
   }
 
@@ -328,6 +469,14 @@ class MavoraDataService {
   ) async {
     if (images.isEmpty || images.length > 5) {
       throw const FormatException('Produk harus memiliki 1 sampai 5 foto.');
+    }
+    for (final field in ['name', 'description', 'category', 'condition', 'region']) {
+      if ((form[field] ?? '').toString().trim().isEmpty) {
+        throw FormatException('Field $field wajib diisi.');
+      }
+    }
+    if (ProductPolicy.prohibitedTermIn(form['name'].toString(), form['description'].toString()) != null) {
+      throw const FormatException('Produk mengandung kata atau barang yang dilarang.');
     }
     final category = await _client.from('kategori')
         .select('id_kategori').eq('nama_kategori', form['category'].toString()).single();
@@ -379,6 +528,14 @@ class MavoraDataService {
     final id = product['id'].toString();
     if (selectedImages.isEmpty || selectedImages.length > 5) {
       throw const FormatException('Produk harus memiliki 1 sampai 5 foto.');
+    }
+    for (final field in ['name', 'description', 'category', 'condition', 'region']) {
+      if ((product[field] ?? '').toString().trim().isEmpty) {
+        throw FormatException('Field $field wajib diisi.');
+      }
+    }
+    if (ProductPolicy.prohibitedTermIn(product['name'].toString(), product['description'].toString()) != null) {
+      throw const FormatException('Produk mengandung kata atau barang yang dilarang.');
     }
     final category = await _client.from('kategori')
         .select('id_kategori').eq('nama_kategori', product['category'].toString()).single();
@@ -555,48 +712,6 @@ class MavoraDataService {
       ...form,
       'fotoProfilPath': photoPath ?? '',
       'fotoProfil': _publicUrl(photoPath),
-    };
-  }
-
-  Future<void> createProductReport({
-    required String productId,
-    required String reason,
-    String? details,
-  }) async {
-    await _client.from('laporan_produk').insert({
-      'id_pelapor': userId,
-      'id_produk': productId,
-      'alasan': reason,
-      'keterangan': (details ?? '').trim().isEmpty ? null : details!.trim(),
-    });
-  }
-
-  Future<void> submitAppRating(int rating) async {
-    if (rating < 1 || rating > 5) throw const FormatException('Rating harus 1 sampai 5.');
-    final existing = await _client.from('ulasan_aplikasi').select('id_mahasiswa')
-        .eq('id_mahasiswa', userId).maybeSingle();
-    if (existing == null) {
-      await _client.from('ulasan_aplikasi').insert({
-        'id_mahasiswa': userId,
-        'rating': rating,
-      });
-    } else {
-      await _client.from('ulasan_aplikasi').update({
-        'rating': rating,
-        'diperbarui_pada': DateTime.now().toUtc().toIso8601String(),
-      }).eq('id_mahasiswa', userId);
-    }
-  }
-
-  Future<Map<int, int>> loadSellerRatingCounts() async {
-    final row = await _client.from('view_rating_penjual').select()
-        .eq('id_penjual', userId).maybeSingle();
-    return {
-      5: (row?['rating_5'] as num?)?.toInt() ?? 0,
-      4: (row?['rating_4'] as num?)?.toInt() ?? 0,
-      3: (row?['rating_3'] as num?)?.toInt() ?? 0,
-      2: (row?['rating_2'] as num?)?.toInt() ?? 0,
-      1: (row?['rating_1'] as num?)?.toInt() ?? 0,
     };
   }
 

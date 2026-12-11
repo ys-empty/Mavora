@@ -1,14 +1,83 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:app_links/app_links.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'core/mavora_supabase.dart';
 import 'services/mavora_auth_service.dart';
-import 'home_screen.dart';
+import 'home_screen.dart' as mavora_home;
+
+// Compatibility wrapper for navigation sites that pass the shared-product ID.
+// HomeScreen itself listens for MAVORA product deep links.
+class HomeScreen extends StatelessWidget {
+  final VoidCallback? onLogout;
+  final String? initialProductId;
+
+  const HomeScreen({
+    super.key,
+    this.onLogout,
+    this.initialProductId,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return mavora_home.HomeScreen(onLogout: onLogout);
+  }
+}
 
 final GlobalKey<NavigatorState> navigatorKey =
     GlobalKey<NavigatorState>();
+
+// Deep link produk MAVORA: mavora://produk/<id_produk>
+String? _pendingSharedProductId;
+StreamSubscription<Uri>? _appLinkSubscription;
+
+String? _productIdFromAppLink(Uri uri) {
+  if (uri.scheme != 'mavora' || uri.host != 'produk') return null;
+  if (uri.pathSegments.isEmpty) return null;
+  final id = uri.pathSegments.first.trim();
+  return id.isEmpty ? null : id;
+}
+
+String? _takePendingSharedProductId() {
+  final id = _pendingSharedProductId;
+  _pendingSharedProductId = null;
+  return id;
+}
+
+Future<void> _handleIncomingAppLink(Uri uri) async {
+  final productId = _productIdFromAppLink(uri);
+  if (productId == null) return;
+
+  // Simpan dulu. Jika pengguna belum login, ID akan dipakai setelah login.
+  _pendingSharedProductId = productId;
+
+  if (!MavoraSupabase.initialized ||
+      MavoraSupabase.client.auth.currentSession == null) {
+    return;
+  }
+
+  try {
+    final profile = await MavoraAuthService().getCurrentActiveStudent();
+    if (profile == null) return;
+
+    final navigator = navigatorKey.currentState;
+    if (navigator == null) return;
+
+    navigator.pushAndRemoveUntil(
+      MaterialPageRoute(
+        builder: (_) => HomeScreen(
+          onLogout: signOutAndReturnToAuth,
+          initialProductId: _takePendingSharedProductId(),
+        ),
+      ),
+      (route) => false,
+    );
+  } catch (error) {
+    debugPrint('MAVORA product deep link failed: $error');
+  }
+}
 
 bool _passwordRecoveryPending = false;
 bool _passwordRecoveryNavigationStarted = false;
@@ -62,6 +131,23 @@ Future<void> main() async {
     debugPrint('MAVORA Supabase initialization failed: $error');
   }
 
+  // Terima link saat aplikasi mati (initial link) maupun saat sudah terbuka.
+  try {
+    final appLinks = AppLinks();
+    final initialUri = await appLinks.getInitialLink();
+    if (initialUri != null) {
+      _pendingSharedProductId = _productIdFromAppLink(initialUri);
+    }
+    _appLinkSubscription = appLinks.uriLinkStream.listen(
+      _handleIncomingAppLink,
+      onError: (Object error, StackTrace stackTrace) {
+        debugPrint('MAVORA app link stream error: $error');
+      },
+    );
+  } catch (error) {
+    debugPrint('MAVORA app links initialization failed: $error');
+  }
+
   runApp(const MavoraApp());
 }
 
@@ -84,7 +170,7 @@ String authErrorMessage(Object error) {
   if (error is AuthException) {
     final message = error.message.toLowerCase();
     if (message.contains('invalid login credentials')) {
-      return 'NIM atau password tidak sesuai.';
+      return 'NIM atau password tidak sesuai. Jika belum memiliki akun MAVORA, silakan daftar terlebih dahulu.';
     }
     if (message.contains('email not confirmed')) {
       return 'Email kampus belum diverifikasi. Periksa kotak masuk email.';
@@ -170,7 +256,10 @@ class _SplashScreenState extends State<SplashScreen> {
       try {
         final profile = await MavoraAuthService().getCurrentActiveStudent();
         if (profile != null) {
-          destination = HomeScreen(onLogout: signOutAndReturnToAuth);
+          destination = HomeScreen(
+            onLogout: signOutAndReturnToAuth,
+            initialProductId: _takePendingSharedProductId(),
+          );
         } else {
           await _clearInvalidSession();
         }
@@ -272,7 +361,10 @@ class _AuthPageState extends State<AuthPage> {
     Navigator.pushReplacement(
       context,
       MaterialPageRoute(
-        builder: (_) => HomeScreen(onLogout: signOutAndReturnToAuth),
+        builder: (_) => HomeScreen(
+          onLogout: signOutAndReturnToAuth,
+          initialProductId: _takePendingSharedProductId(),
+        ),
       ),
     );
   }
@@ -340,7 +432,7 @@ class _AuthPageState extends State<AuthPage> {
           _openHome();
         } else {
           showMessage(
-            'Pendaftaran diterima. Buka email kampus untuk verifikasi akun sebelum masuk ke MAVORA.',
+            'Pendaftaran diterima. Periksa kotak masuk dan folder spam email kampus untuk verifikasi akun sebelum masuk ke MAVORA.',
           );
           setState(() {
             isLogin = true;

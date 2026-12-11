@@ -6,6 +6,7 @@ import 'package:image_picker/image_picker.dart';
 import 'package:image_cropper/image_cropper.dart';
 
 import 'services/mavora_data_service.dart';
+import 'core/product_policy.dart';
 
 const Color jualBlue = Color(0xFF0875E8);
 const Color jualLightBlue = Color(0xFFDCEEFF);
@@ -199,6 +200,16 @@ class _JualProdukScreenState extends State<JualProdukScreen> {
     return;
   }
 
+  final hargaAngka = int.tryParse(hargaController.text.replaceAll('.', '').trim()) ?? 0;
+  if (!ProductPolicy.isPriceAllowed(hargaAngka)) {
+    tampilkanPesan('Harga minimal produk adalah Rp1.000.');
+    return;
+  }
+  if (ProductPolicy.prohibitedTermIn(namaController.text, deskripsiController.text) != null) {
+    tampilkanPesan('Produk tidak dapat diposting karena memuat kata atau barang yang dilarang.');
+    return;
+  }
+
   final product = <String, dynamic>{
     'name': namaController.text.trim(),
     'price': 'Rp${hargaController.text.trim()}',
@@ -218,11 +229,7 @@ class _JualProdukScreenState extends State<JualProdukScreen> {
   try {
     final saved = await widget.onProductPosted(product, List<File>.from(selectedImages));
     if (!mounted) return;
-    tampilkanPesan(
-      saved['status'] == 'Menunggu Moderasi'
-          ? 'Produk tersimpan dan menunggu persetujuan moderator.'
-          : 'Produk berhasil disimpan.',
-    );
+    tampilkanPesan('Produk berhasil disimpan.');
     namaController.clear();
     hargaController.clear();
     deskripsiController.clear();
@@ -505,7 +512,7 @@ class _JualProdukScreenState extends State<JualProdukScreen> {
                 RupiahInputFormatter(),
               ],
               decoration: dekorasi(
-                hint: 'Contoh: Rp0',
+                hint: '1.000',
                 icon: Icons.payments_outlined,
               ),
               validator: (value) {
@@ -515,8 +522,8 @@ class _JualProdukScreenState extends State<JualProdukScreen> {
                   return 'Harga wajib diisi';
                 }
 
-                if (int.tryParse(angka) == null || int.parse(angka) <= 0) {
-                  return 'Masukkan harga yang benar';
+                if (int.tryParse(angka) == null || int.parse(angka) < 1000) {
+                  return 'Harga minimal Rp1.000';
                 }
 
                 return null;

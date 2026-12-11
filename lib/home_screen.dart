@@ -1,6 +1,8 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:app_links/app_links.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -13,6 +15,8 @@ import 'chat_screen.dart';
 import 'profil_saya_screen.dart';
 import 'services/mavora_data_service.dart';
 import 'core/mavora_image.dart';
+import 'core/mavora_supabase.dart';
+import 'core/product_policy.dart';
 
 const Color homeBlue = Color(0xFF0875E8);
 const Color homeLightBlue = Color(0xFFDCEEFF);
@@ -29,19 +33,89 @@ class HomeScreen extends StatefulWidget {
 
 class _HomeScreenState extends State<HomeScreen> {
   final MavoraDataService dataService = MavoraDataService();
+  final AppLinks _appLinks = AppLinks();
+  StreamSubscription<Uri>? _productLinkSubscription;
+  Completer<void>? _remoteLoadCompleter;
+  String? _lastOpenedSharedProductId;
   bool loadingRemoteData = true;
   bool _remoteLoadInProgress = false;
   Map<String, dynamic> profileData = {};
+  List<Map<String, dynamic>> storeDirectory = [];
+  final TextEditingController storeSearchController = TextEditingController();
 
   @override
   void initState() {
     super.initState();
     _loadRemoteData();
+    _initProductDeepLinks();
+  }
+
+  Future<void> _initProductDeepLinks() async {
+    // Dengarkan link saat aplikasi sudah berjalan.
+    _productLinkSubscription = _appLinks.uriLinkStream.listen(
+      _handleProductDeepLink,
+      onError: (Object error) {
+        debugPrint('MAVORA product link stream error: $error');
+      },
+    );
+
+    // Ambil link yang membuka aplikasi dari kondisi tertutup.
+    try {
+      final initialUri = await _appLinks.getInitialLink();
+      if (initialUri != null) {
+        await _handleProductDeepLink(initialUri);
+      }
+    } catch (error) {
+      debugPrint('MAVORA initial product link error: $error');
+    }
+  }
+
+  Future<void> _handleProductDeepLink(Uri uri) async {
+    if (uri.scheme != 'mavora' || uri.host != 'produk') return;
+
+    final productId = uri.pathSegments.isNotEmpty
+        ? uri.pathSegments.first.trim()
+        : (uri.queryParameters['id'] ?? '').trim();
+    if (productId.isEmpty || productId == _lastOpenedSharedProductId) return;
+
+    // Pastikan katalog selesai dimuat sebelum mencari produk.
+    await _loadRemoteData();
+    if (!mounted) return;
+
+    Map<String, dynamic>? sharedProduct;
+    for (final product in [...products, ...myProducts]) {
+      if (product['id']?.toString() == productId) {
+        sharedProduct = product;
+        break;
+      }
+    }
+
+    if (sharedProduct == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Produk tidak ditemukan atau sudah tidak tersedia.'),
+        ),
+      );
+      return;
+    }
+
+    _lastOpenedSharedProductId = productId;
+    if (selectedIndex != 0) {
+      setState(() => selectedIndex = 0);
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) bukaDetailProduk(sharedProduct!);
+    });
   }
 
   Future<void> _loadRemoteData() async {
-    if (_remoteLoadInProgress) return;
+    if (_remoteLoadInProgress) {
+      await _remoteLoadCompleter?.future;
+      return;
+    }
     _remoteLoadInProgress = true;
+    final loadCompleter = Completer<void>();
+    _remoteLoadCompleter = loadCompleter;
     if (mounted && !loadingRemoteData) {
       setState(() => loadingRemoteData = true);
     }
@@ -53,6 +127,7 @@ class _HomeScreenState extends State<HomeScreen> {
         sellerFallback: bundle['sellerProfile'] as Map<String, dynamic>?,
       );
       final favorites = await dataService.loadFavoriteIds();
+      final stores = await dataService.loadStoreDirectory();
       for (final product in [...catalog, ...own]) {
         product['icon'] = categoryIcons[product['category']] ?? Icons.shopping_bag;
         product['color'] = homeLightBlue;
@@ -73,6 +148,7 @@ class _HomeScreenState extends State<HomeScreen> {
         favoriteProducts
           ..clear()
           ..addAll(favorites);
+        storeDirectory = stores;
         sellerProfile = bundle['sellerProfile'] as Map<String, dynamic>?;
         profileComplete = sellerProfile != null;
         profileData = Map<String, dynamic>.from(bundle['profileData'] as Map);
@@ -86,12 +162,15 @@ class _HomeScreenState extends State<HomeScreen> {
       );
     } finally {
       _remoteLoadInProgress = false;
+      if (!loadCompleter.isCompleted) loadCompleter.complete();
+      if (identical(_remoteLoadCompleter, loadCompleter)) {
+        _remoteLoadCompleter = null;
+      }
     }
   }
 
   int selectedIndex = 0;
   String selectedCategory = 'Semua';
-  String? selectedRegion;
   bool profileComplete = false;
   Map<String, dynamic>? sellerProfile;
   final List<Map<String, dynamic>> myProducts = [];
@@ -144,7 +223,9 @@ class _HomeScreenState extends State<HomeScreen> {
 
   @override
   void dispose() {
+    unawaited(_productLinkSubscription?.cancel());
     searchController.dispose();
+    storeSearchController.dispose();
     super.dispose();
   }
 
@@ -225,10 +306,7 @@ class _HomeScreenState extends State<HomeScreen> {
             searchController.text.toLowerCase(),
           );
 
-      final matchesRegion =
-          selectedRegion == null || product['region'] == selectedRegion;
-
-      return matchesCategory && matchesSearch && matchesRegion;
+      return matchesCategory && matchesSearch;
     }).toList();
   }
 
@@ -264,20 +342,6 @@ class _HomeScreenState extends State<HomeScreen> {
                       spacing: 9,
                       runSpacing: 11,
                       children: [
-                        ActionChip(
-                          avatar: const Icon(
-                            Icons.grid_view,
-                            color: homeBlue,
-                            size: 19,
-                          ),
-                          label: const Text('Semua Produk'),
-                          onPressed: () {
-                            setState(() {
-                              selectedCategory = 'Semua';
-                            });
-                            Navigator.pop(sheetContext);
-                          },
-                        ),
                         ...categories
                             .where((category) => category != 'Lainnya')
                             .map((category) {
@@ -350,25 +414,6 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  void bukaWilayah(String region) {
-    final regionProducts = products.where((product) {
-      return product['region'] == region;
-    }).toList();
-
-    Navigator.push(
-      context,
-      MaterialPageRoute(
-        builder: (_) => RegionProductsPage(
-          region: region,
-          products: regionProducts,
-          favoriteProducts: favoriteProducts,
-          onToggleFavorite: toggleFavorite,
-          onOpenProduct: bukaDetailProduk,
-        ),
-      ),
-    );
-  }
-
   void bukaDetailProduk(Map<String, dynamic> product) async {
     try {
       if (product['id_mahasiswa']?.toString() != dataService.currentUserId &&
@@ -386,6 +431,8 @@ class _HomeScreenState extends State<HomeScreen> {
           product: product,
           isFavorite: isFavorite(product),
           onToggleFavorite: () => toggleFavorite(product),
+          sellerProducts: products.where((p) => p['id_mahasiswa']?.toString() == product['id_mahasiswa']?.toString()).toList(),
+          onOpenSellerProduct: bukaDetailProduk,
         ),
       ),
     );
@@ -399,6 +446,15 @@ class _HomeScreenState extends State<HomeScreen> {
       MaterialPageRoute(
         builder: (_) => SellerProductDetailPage(
           product: product,
+          onDelete: () async {
+            final confirm = await showDialog<bool>(context: context, builder: (dialogContext) => AlertDialog(
+              title: const Text('Hapus produk?'), content: const Text('Produk ini akan dihapus dari toko dan katalog.'),
+              actions: [TextButton(onPressed: () => Navigator.pop(dialogContext, false), child: const Text('Batal')), TextButton(onPressed: () => Navigator.pop(dialogContext, true), child: const Text('Hapus', style: TextStyle(color: Colors.red)))],
+            ));
+            if (confirm != true) return;
+            try { await dataService.deleteProduct(product['id'].toString()); if (mounted) { setState(() { myProducts.removeWhere((p) => p['id'].toString() == product['id'].toString()); }); Navigator.pop(context); } }
+            catch (error) { if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Produk gagal dihapus: $error'))); }
+          },
           onEdit: () async {
             final updated = await Navigator.push<bool>(
               context,
@@ -422,7 +478,7 @@ class _HomeScreenState extends State<HomeScreen> {
   Widget build(BuildContext context) {
     final pages = [
       buildHome(),
-      buildFavoritePage(),
+      buildStorePage(),
       JualProdukScreen(
         onProductPosted: (product, images) async {
           final saved = await dataService.createProduct(product, images);
@@ -447,6 +503,8 @@ class _HomeScreenState extends State<HomeScreen> {
       const ChatScreen(),
       ProfilSayaScreen(
         products: myProducts,
+        favoriteProducts: products.where(isFavorite).toList(),
+        onOpenFavorite: bukaDetailProduk,
         sellerProfile: sellerProfile,
         profileData: profileData,
         onOpenProduct: bukaDetailProdukSaya,
@@ -486,7 +544,7 @@ class _HomeScreenState extends State<HomeScreen> {
             setState(() {
               selectedIndex = index;
             });
-            if (index == 0) {
+            if (index == 0 || index == 1) {
               _loadRemoteData();
             }
           }
@@ -503,9 +561,9 @@ class _HomeScreenState extends State<HomeScreen> {
             label: 'Home',
           ),
           BottomNavigationBarItem(
-            icon: Icon(Icons.favorite_border),
-            activeIcon: Icon(Icons.favorite),
-            label: 'Favorit',
+            icon: Icon(Icons.storefront_outlined),
+            activeIcon: Icon(Icons.storefront),
+            label: 'Toko',
           ),
           BottomNavigationBarItem(
             icon: Icon(Icons.add_circle_outline),
@@ -529,8 +587,6 @@ class _HomeScreenState extends State<HomeScreen> {
         .where((product) => product['status'] != 'Terjual')
         .toList();
 
-    final soldProducts =
-        products.where((product) => product['status'] == 'Terjual').toList();
 
     return ListView(
       padding: const EdgeInsets.fromLTRB(18, 18, 18, 25),
@@ -729,55 +785,11 @@ class _HomeScreenState extends State<HomeScreen> {
 
         const SizedBox(height: 28),
 
-        // Pilih Wilayah
-        Row(
-          children: [
-            const Icon(Icons.location_on, color: homeBlue, size: 29),
-            const SizedBox(width: 12),
-            const Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'Pilih Wilayah',
-                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
-                ),
-                Text(
-                  'Cari produk dari wilayah terdekat',
-                  style: TextStyle(fontSize: 12, color: Colors.grey),
-                ),
-              ],
-            ),
-          ],
-        ),
-
-        const SizedBox(height: 15),
-
-        Row(
-          children: [
-            Expanded(child: regionButton('Dompak')),
-            const SizedBox(width: 12),
-            Expanded(child: regionButton('Senggarang')),
-          ],
-        ),
-        const SizedBox(height: 10),
-        Row(children: [Expanded(child: regionButton('Di Rumah'))]),
-
-        const SizedBox(height: 28),
-
         // Produk terdekat
         sectionTitle(
           Icons.my_location,
           'Produk Terdekat',
-          selectedRegion == null
-              ? 'Temukan produk di sekitar lokasi pilihanmu'
-              : 'Produk dari wilayah $selectedRegion',
-          onSeeAll: () {
-            if (selectedRegion != null) {
-              bukaWilayah(selectedRegion!);
-            } else {
-              setState(() => selectedIndex = 0);
-            }
-          },
+          'Temukan produk terbaru dari mahasiswa UMRAH',
         ),
 
         const SizedBox(height: 14),
@@ -798,30 +810,6 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
 
         const SizedBox(height: 28),
-
-        // Produk terjual
-        sectionTitle(
-          Icons.shopping_bag,
-          'Produk Terjual',
-          'Produk yang sudah berhasil terjual',
-        ),
-
-        const SizedBox(height: 14),
-
-        if (soldProducts.isEmpty)
-          emptyMessage('Belum ada produk terjual.')
-        else
-          SizedBox(
-            height: 235,
-            child: ListView.separated(
-              scrollDirection: Axis.horizontal,
-              itemCount: soldProducts.length,
-              separatorBuilder: (_, __) => const SizedBox(width: 12),
-              itemBuilder: (context, index) {
-                return productCard(soldProducts[index], width: 165);
-              },
-            ),
-          ),
 
         const SizedBox(height: 30),
 
@@ -943,47 +931,6 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  Widget regionButton(String region) {
-    final selected = selectedRegion == region;
-
-    return InkWell(
-      borderRadius: BorderRadius.circular(16),
-      onTap: () {
-        setState(() {
-          selectedRegion = selected ? null : region;
-        });
-        bukaWilayah(region);
-      },
-      child: Container(
-        height: 105,
-        decoration: BoxDecoration(
-          color: selected ? homeBlue : homeLightBlue.withOpacity(0.8),
-          borderRadius: BorderRadius.circular(16),
-          border: Border.all(color: homeBlue.withOpacity(0.15)),
-        ),
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Icon(
-              Icons.location_city,
-              color: selected ? Colors.white : homeBlue,
-              size: 30,
-            ),
-            const SizedBox(height: 9),
-            Text(
-              region,
-              style: TextStyle(
-                color: selected ? Colors.white : homeBlue,
-                fontWeight: FontWeight.bold,
-                fontSize: 14,
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
   Widget sectionTitle(
     IconData icon,
     String title,
@@ -1032,7 +979,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
     return InkWell(
       borderRadius: BorderRadius.circular(20),
-      // Produk terjual hanya ditampilkan di Home, tidak bisa dibuka.
+      // Produk yang sudah terjual tetap terlihat pada daftar milik penjual.
       onTap: isSold ? null : () => bukaDetailProduk(product),
       child: Container(
         width: width,
@@ -1229,57 +1176,45 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  Widget buildFavoritePage() {
-    final favoriteList = products.where((product) {
-      return isFavorite(product);
-    }).toList();
-
+  Widget buildStorePage() {
+    final query = storeSearchController.text.trim().toLowerCase();
+    final visibleStores = storeDirectory.where((store) =>
+      (store['nama_toko'] ?? '').toString().toLowerCase().contains(query)).toList();
     return Scaffold(
       backgroundColor: homeBackground,
-      appBar: AppBar(
-        backgroundColor: Colors.white,
-        title: const Text(
-          'Favorit',
-          style: TextStyle(fontWeight: FontWeight.bold, color: Colors.black87),
-        ),
-      ),
-      body: favoriteList.isEmpty
-          ? Center(
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Icon(
-                    Icons.favorite_border,
-                    color: homeBlue.withOpacity(0.5),
-                    size: 70,
-                  ),
-                  const SizedBox(height: 15),
-                  const Text(
-                    'Belum Ada Favorit',
-                    style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
-                  ),
-                  const SizedBox(height: 7),
-                  const Text(
-                    'Produk yang kamu sukai akan muncul di sini.',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(color: Colors.grey),
-                  ),
-                ],
-              ),
-            )
-          : GridView.builder(
-              padding: const EdgeInsets.all(14),
-              itemCount: favoriteList.length,
-              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                crossAxisCount: 2,
-                crossAxisSpacing: 12,
-                mainAxisSpacing: 12,
-                childAspectRatio: 0.78,
-              ),
-              itemBuilder: (context, index) {
-                return productCard(favoriteList[index], width: double.infinity);
-              },
-            ),
+      appBar: AppBar(title: const Text('Toko Mahasiswa', style: TextStyle(fontWeight: FontWeight.bold)), backgroundColor: Colors.white),
+      body: Column(children: [
+        Padding(padding: const EdgeInsets.all(16), child: TextField(
+          controller: storeSearchController, onChanged: (_) => setState(() {}),
+          decoration: InputDecoration(hintText: 'Cari nama toko...', prefixIcon: const Icon(Icons.search, color: homeBlue), filled: true, fillColor: Colors.white, border: OutlineInputBorder(borderRadius: BorderRadius.circular(15), borderSide: BorderSide.none)),
+        )),
+        Expanded(child: visibleStores.isEmpty ? const Center(child: Text('Belum ada toko ditemukan.')) : ListView.separated(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 20), itemCount: visibleStores.length,
+          separatorBuilder: (_, __) => const SizedBox(height: 10),
+          itemBuilder: (context, i) {
+            final store = visibleStores[i];
+            final id = store['id_toko'].toString();
+            final ownerId = store['id_mahasiswa'].toString();
+            final sellerProducts = products.where((p) => p['id_mahasiswa']?.toString() == ownerId).toList();
+            final followed = store['isFollowed'] == true;
+            final photo = (store['fotoToko'] ?? '').toString();
+            return Card(color: Colors.white, elevation: 0, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)), child: ExpansionTile(
+              leading: CircleAvatar(backgroundColor: homeLightBlue, backgroundImage: photo.isNotEmpty ? mavoraImageProvider(photo) : null, child: photo.isEmpty ? const Icon(Icons.storefront, color: homeBlue) : null),
+              title: Text(store['nama_toko']?.toString() ?? 'Toko Mahasiswa', style: const TextStyle(fontWeight: FontWeight.bold)),
+              subtitle: Text('${sellerProducts.length} produk'),
+              trailing: IconButton(tooltip: followed ? 'Berhenti mengikuti toko' : 'Ikuti toko', icon: Icon(followed ? Icons.favorite : Icons.favorite_border, color: followed ? Colors.pink : homeBlue), onPressed: () async {
+                try { await dataService.toggleFollowStore(id, !followed); if (mounted) setState(() { store['isFollowed'] = !followed; }); }
+                catch (error) { if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Gagal mengikuti toko: $error'))); }
+              }),
+              children: [
+                if ((store['bio'] ?? '').toString().trim().isNotEmpty) Padding(padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6), child: Text(store['bio'].toString())),
+                if (sellerProducts.isEmpty) const Padding(padding: EdgeInsets.all(14), child: Text('Toko ini belum memiliki produk tersedia.')),
+                ...sellerProducts.map((product) => ListTile(title: Text(product['name']?.toString() ?? 'Produk'), subtitle: Text(product['price']?.toString() ?? ''), onTap: () => bukaDetailProduk(product))),
+              ],
+            ));
+          },
+        )),
+      ]),
     );
   }
 
@@ -1309,258 +1244,13 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 }
 
-// Halaman produk berdasarkan wilayah
-class RegionProductsPage extends StatefulWidget {
-  final String region;
-  final List<Map<String, dynamic>> products;
-  final Set<String> favoriteProducts;
-  final Function(Map<String, dynamic>) onToggleFavorite;
-  final Function(Map<String, dynamic>) onOpenProduct;
-
-  const RegionProductsPage({
-    super.key,
-    required this.region,
-    required this.products,
-    required this.favoriteProducts,
-    required this.onToggleFavorite,
-    required this.onOpenProduct,
-  });
-
-  @override
-  State<RegionProductsPage> createState() => _RegionProductsPageState();
-}
-
-class _RegionProductsPageState extends State<RegionProductsPage> {
-  final TextEditingController searchController = TextEditingController();
-
-  @override
-  void dispose() {
-    searchController.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final filtered = widget.products.where((product) {
-      return product['name'].toString().toLowerCase().contains(
-            searchController.text.toLowerCase(),
-          );
-    }).toList();
-
-    return Scaffold(
-      backgroundColor: homeBackground,
-      appBar: AppBar(
-        backgroundColor: homeBlue,
-        foregroundColor: Colors.white,
-        title: Text('Produk ${widget.region}'),
-      ),
-      body: Column(
-        children: [
-          Container(
-            color: homeBlue,
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 18),
-            child: TextField(
-              controller: searchController,
-              onChanged: (_) => setState(() {}),
-              decoration: InputDecoration(
-                hintText: 'Cari produk...',
-                prefixIcon: const Icon(Icons.search, color: homeBlue),
-                filled: true,
-                fillColor: Colors.white,
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(15),
-                  borderSide: BorderSide.none,
-                ),
-              ),
-            ),
-          ),
-          Padding(
-            padding: const EdgeInsets.all(15),
-            child: Row(
-              children: [
-                const Icon(Icons.location_on, color: homeBlue),
-                const SizedBox(width: 7),
-                Expanded(
-                  child: Text(
-                    'Produk di wilayah ${widget.region}',
-                    style: const TextStyle(fontWeight: FontWeight.w600),
-                  ),
-                ),
-                Text(
-                  '${filtered.length} produk',
-                  style: const TextStyle(color: Colors.grey),
-                ),
-              ],
-            ),
-          ),
-          Expanded(
-            child: filtered.isEmpty
-                ? const Center(child: Text('Produk tidak ditemukan.'))
-                : GridView.builder(
-                    padding: const EdgeInsets.all(12),
-                    itemCount: filtered.length,
-                    gridDelegate:
-                        const SliverGridDelegateWithFixedCrossAxisCount(
-                      crossAxisCount: 2,
-                      crossAxisSpacing: 12,
-                      mainAxisSpacing: 12,
-                      childAspectRatio: 0.72,
-                    ),
-                    itemBuilder: (context, index) {
-                      final product = filtered[index];
-
-                      final images = product['images'] as List<dynamic>? ?? [];
-
-                      final isSold = product['status'] == 'Terjual';
-
-                      return InkWell(
-                        borderRadius: BorderRadius.circular(15),
-                        // Produk terjual tetap terlihat, tetapi tidak bisa dibuka.
-                        onTap:
-                            isSold ? null : () => widget.onOpenProduct(product),
-                        child: Container(
-                          decoration: BoxDecoration(
-                            color: Colors.white,
-                            borderRadius: BorderRadius.circular(15),
-                            border: Border.all(color: Colors.grey.shade200),
-                          ),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Expanded(
-                                child: Stack(
-                                  children: [
-                                    ClipRRect(
-                                      borderRadius: const BorderRadius.vertical(
-                                        top: Radius.circular(15),
-                                      ),
-                                      child: SizedBox(
-                                        width: double.infinity,
-                                        height: double.infinity,
-                                        child: images.isNotEmpty
-                                            ? Image(
-                                                image: mavoraImageProvider(images.first.toString()),
-                                                fit: BoxFit.cover,
-                                                errorBuilder: (_, __, ___) {
-                                                  return Container(
-                                                    color: homeLightBlue,
-                                                    child: const Icon(
-                                                      Icons
-                                                          .broken_image_outlined,
-                                                      color: homeBlue,
-                                                      size: 55,
-                                                    ),
-                                                  );
-                                                },
-                                              )
-                                            : Container(
-                                                color:
-                                                    product['color'] as Color,
-                                                child: Icon(
-                                                  product['icon'] as IconData,
-                                                  color: homeBlue,
-                                                  size: 65,
-                                                ),
-                                              ),
-                                      ),
-                                    ),
-                                    if (product['status'] == 'Terjual')
-                                      Positioned(
-                                        left: 0,
-                                        right: 0,
-                                        bottom: 12,
-                                        child: Center(
-                                          child: Container(
-                                            padding: const EdgeInsets.symmetric(
-                                              horizontal: 13,
-                                              vertical: 7,
-                                            ),
-                                            decoration: BoxDecoration(
-                                              color: Colors.red,
-                                              borderRadius:
-                                                  BorderRadius.circular(8),
-                                            ),
-                                            child: const Text(
-                                              'TERJUAL',
-                                              style: TextStyle(
-                                                color: Colors.white,
-                                                fontWeight: FontWeight.bold,
-                                                fontSize: 11,
-                                              ),
-                                            ),
-                                          ),
-                                        ),
-                                      ),
-                                  ],
-                                ),
-                              ),
-                              Padding(
-                                padding: const EdgeInsets.all(9),
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(
-                                      product['name'].toString(),
-                                      maxLines: 2,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(
-                                        fontWeight: FontWeight.bold,
-                                        fontSize: 12,
-                                      ),
-                                    ),
-                                    const SizedBox(height: 6),
-                                    Text(
-                                      product['price'].toString(),
-                                      style: const TextStyle(
-                                        color: homeBlue,
-                                        fontWeight: FontWeight.bold,
-                                      ),
-                                    ),
-                                    const SizedBox(height: 5),
-                                    Row(
-                                      children: [
-                                        const Icon(
-                                          Icons.location_on,
-                                          size: 13,
-                                          color: Colors.redAccent,
-                                        ),
-                                        const SizedBox(width: 3),
-                                        Expanded(
-                                          child: Text(
-                                            widget.region,
-                                            maxLines: 1,
-                                            overflow: TextOverflow.ellipsis,
-                                            style: const TextStyle(
-                                              color: Colors.grey,
-                                              fontSize: 10,
-                                            ),
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      );
-                    },
-                  ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
 // Detail produk penjual
 class SellerProductDetailPage extends StatelessWidget {
   final Map<String, dynamic> product;
   final VoidCallback onEdit;
+  final Future<void> Function()? onDelete;
 
-  const SellerProductDetailPage(
-      {super.key, required this.product, required this.onEdit});
+  const SellerProductDetailPage({super.key, required this.product, required this.onEdit, this.onDelete});
 
   @override
   Widget build(BuildContext context) {
@@ -1668,19 +1358,9 @@ class SellerProductDetailPage extends StatelessWidget {
               const SizedBox(height: 25),
               const Divider(),
               const SizedBox(height: 15),
-              const Text('Informasi Penjual',
-                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+              const Text('Informasi Penjual', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
               const SizedBox(height: 16),
-              Row(children: [
-                const CircleAvatar(
-                    backgroundColor: homeLightBlue,
-                    child: Icon(Icons.person, color: homeBlue)),
-                const SizedBox(width: 12),
-                Expanded(
-                    child: Text(
-                        product['seller']?.toString() ?? 'Penjual MAVORA',
-                        style: const TextStyle(fontWeight: FontWeight.bold)))
-              ]),
+              Row(children: [const CircleAvatar(backgroundColor: homeLightBlue, child: Icon(Icons.person, color: homeBlue)), const SizedBox(width: 12), Expanded(child: Text(product['seller']?.toString() ?? 'Toko Saya', style: const TextStyle(fontWeight: FontWeight.bold)))]),
               const SizedBox(height: 18),
               Row(children: [
                 const Icon(Icons.location_on, color: Colors.redAccent),
@@ -1697,18 +1377,18 @@ class SellerProductDetailPage extends StatelessWidget {
             child: SafeArea(
                 child: SizedBox(
                     height: 58,
-                    child: ElevatedButton.icon(
-                      onPressed: onEdit,
-                      icon: const Icon(Icons.edit_note, size: 25),
-                      label: const Text('Kelola Produk',
-                          style: TextStyle(
-                              fontSize: 16, fontWeight: FontWeight.bold)),
-                      style: ElevatedButton.styleFrom(
-                          backgroundColor: const Color(0xFF5D4037),
-                          foregroundColor: Colors.white,
-                          shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(17))),
-                    )))),
+                    child: Row(children: [
+                      Expanded(child: ElevatedButton.icon(
+                        onPressed: onEdit,
+                        icon: const Icon(Icons.edit_note, size: 23),
+                        label: const Text('Kelola Produk', style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold)),
+                        style: ElevatedButton.styleFrom(backgroundColor: homeBlue, foregroundColor: Colors.white, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(17))),
+                      )),
+                      if (onDelete != null) ...[
+                        const SizedBox(width: 9),
+                        IconButton.filledTonal(onPressed: onDelete, tooltip: 'Hapus produk', icon: const Icon(Icons.delete_outline, color: Colors.red)),
+                      ],
+                    ])))),
       ]),
     );
   }
@@ -1810,12 +1490,18 @@ class _EditSellerProductPageState extends State<EditSellerProductPage> {
 
   Future<void> save() async {
     if (isSaving) return;
+    final parsedPrice = int.tryParse(priceController.text.replaceAll(RegExp(r'[^0-9]'), '')) ?? 0;
     if (nameController.text.trim().isEmpty ||
-        priceController.text.trim().isEmpty ||
+        parsedPrice < 1000 ||
+        descriptionController.text.trim().isEmpty ||
         images.isEmpty || images.length > 5) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Nama, harga, dan 1–5 foto produk wajib tersedia.')),
+        const SnackBar(content: Text('Nama, deskripsi, harga minimal Rp1.000, dan 1–5 foto produk wajib tersedia.')),
       );
+      return;
+    }
+    if (ProductPolicy.prohibitedTermIn(nameController.text, descriptionController.text) != null) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Produk tidak dapat diperbarui karena memuat kata atau barang yang dilarang.')));
       return;
     }
     final updated = <String, dynamic>{
@@ -1848,9 +1534,9 @@ class _EditSellerProductPageState extends State<EditSellerProductPage> {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-        backgroundColor: const Color(0xFFF6F0EA),
+        backgroundColor: homeBackground,
         appBar: AppBar(
-            backgroundColor: const Color(0xFF5D4037),
+            backgroundColor: homeBlue,
             foregroundColor: Colors.white,
             title: const Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -1982,8 +1668,8 @@ class _EditSellerProductPageState extends State<EditSellerProductPage> {
               Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Row(children: [
               CircleAvatar(
-                  backgroundColor: const Color(0xFFF3EFEC),
-                  child: Icon(icon, color: const Color(0xFF5D4037))),
+                  backgroundColor: homeLightBlue,
+                  child: Icon(icon, color: homeBlue)),
               const SizedBox(width: 12),
               Expanded(
                   child: Column(
@@ -2051,12 +1737,16 @@ class ProductDetailPage extends StatefulWidget {
   final Map<String, dynamic> product;
   final bool isFavorite;
   final VoidCallback onToggleFavorite;
+  final List<Map<String, dynamic>> sellerProducts;
+  final ValueChanged<Map<String, dynamic>> onOpenSellerProduct;
 
   const ProductDetailPage({
     super.key,
     required this.product,
     required this.isFavorite,
     required this.onToggleFavorite,
+    this.sellerProducts = const [],
+    required this.onOpenSellerProduct,
   });
 
   @override
@@ -2101,8 +1791,12 @@ class _ProductDetailPageState extends State<ProductDetailPage> {
     }
 
     final namaProduk = widget.product['name'] ?? 'produk';
-    final pesan = 'Halo, saya tertarik dengan produk $namaProduk '
-        'yang dijual di MAVORA. Apakah produknya masih tersedia?';
+    final hargaProduk = widget.product['price']?.toString() ?? '-';
+    final linkProduk = 'https://mavora-share.mavora-fikirestu49.workers.dev/?id=${Uri.encodeComponent(widget.product['id']?.toString() ?? '')}';
+    final pesan = 'Halo kak, saya tertarik dengan produk $namaProduk.\n'
+        'Harga: $hargaProduk\n'
+        'Link produk: $linkProduk\n'
+        'Apakah produknya masih tersedia?';
 
     final url = Uri.parse(
       'https://wa.me/$nomorInternasional?text=${Uri.encodeComponent(pesan)}',
@@ -2132,61 +1826,62 @@ class _ProductDetailPageState extends State<ProductDetailPage> {
     final product = widget.product;
     final nama = product['name']?.toString() ?? 'Produk MAVORA';
     final harga = product['price']?.toString() ?? '-';
-    final wilayah = product['region']?.toString() ?? '-';
-    final kategori = product['category']?.toString() ?? '-';
-    final kondisi = product['condition']?.toString() ?? '-';
-
-    final teks = 'Lihat produk ini di MAVORA!\\n\\n'
-        '$nama\\n'
-        'Harga: $harga\\n'
-        'Kategori: $kategori\\n'
-        'Kondisi: $kondisi\\n'
-        'Wilayah: $wilayah\\n\\n'
-        'Marketplace mahasiswa dalam satu kampus.';
-
-    try {
-      await Share.share(teks, subject: 'Produk MAVORA - $nama');
-    } catch (e) {
-      if (!mounted) return;
+    final productId = product['id']?.toString() ?? '';
+    if (productId.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Tidak dapat membuka menu berbagi.')),
+        const SnackBar(content: Text('Link produk belum tersedia.')),
       );
+      return;
     }
-  }
 
-  Future<void> _laporkanProduk() async {
-    final hasil = await showModalBottomSheet<Map<String, String>>(
-      context: context,
-      isScrollControlled: true,
-      useSafeArea: true,
-      backgroundColor: Colors.white,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(
-          top: Radius.circular(24),
-        ),
-      ),
-      builder: (_) => const _FormLaporanProduk(),
-    );
-
-    if (!mounted || hasil == null) return;
-
-    final alasan = hasil['alasan'] ?? '';
-    final keterangan = hasil['keterangan'] ?? '';
+    final shareUrl =
+    'https://mavora-share.mavora-fikirestu49.workers.dev/?id=${Uri.encodeComponent(productId)}';
+    final message = '$nama • $harga\nLihat produk di MAVORA:\n$shareUrl';
+    final gambar = ((product['images'] as List?)?.isNotEmpty ?? false)
+        ? (product['images'] as List).first.toString()
+        : '';
 
     try {
-      await MavoraDataService().createProductReport(
-        productId: widget.product['id'].toString(),
-        reason: alasan,
-        details: keterangan,
-      );
+      if (gambar.startsWith('https://') || gambar.startsWith('http://')) {
+        final client = HttpClient();
+        try {
+          final request = await client.getUrl(Uri.parse(gambar));
+          final response = await request.close();
+          if (response.statusCode == HttpStatus.ok) {
+            final bytes = await response.fold<List<int>>(
+              <int>[],
+              (previous, chunk) {
+                previous.addAll(chunk);
+                return previous;
+              },
+            );
+            final isPng = gambar.toLowerCase().split('?').first.endsWith('.png');
+            final extension = isPng ? 'png' : 'jpg';
+            final file = File(
+              '${Directory.systemTemp.path}/mavora_product_$productId.$extension',
+            );
+            await file.writeAsBytes(bytes, flush: true);
+            await Share.shareXFiles(
+              [
+                XFile(
+                  file.path,
+                  mimeType: isPng ? 'image/png' : 'image/jpeg',
+                ),
+              ],
+              text: message,
+              subject: 'Produk MAVORA - $nama',
+            );
+            return;
+          }
+        } finally {
+          client.close(force: true);
+        }
+      }
+      await Share.share(message, subject: 'Produk MAVORA - $nama');
+    } catch (_) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Laporan berhasil dikirim kepada moderator.')),
-      );
-    } catch (error) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Laporan gagal dikirim: $error')),
+        const SnackBar(content: Text('Produk belum dapat dibagikan. Coba lagi.')),
       );
     }
   }
@@ -2265,11 +1960,6 @@ class _ProductDetailPageState extends State<ProductDetailPage> {
                             ),
                             const SizedBox(width: 10),
                             _circleButton(Icons.share, _bagikanProduk),
-                            const SizedBox(width: 10),
-                            _circleButton(
-                              Icons.flag_outlined,
-                              _laporkanProduk,
-                            ),
                           ],
                         ),
                       ),
@@ -2435,29 +2125,28 @@ class _ProductDetailPageState extends State<ProductDetailPage> {
                         ),
                       ),
                       const SizedBox(height: 18),
-                      Row(
-                        children: [
-                          CircleAvatar(
-                            radius: 27,
-                            backgroundColor: homeLightBlue,
-                            backgroundImage: (product['sellerPhoto'] ?? '').toString().isNotEmpty
-                                ? mavoraImageProvider(product['sellerPhoto'].toString())
-                                : null,
-                            child: (product['sellerPhoto'] ?? '').toString().isEmpty
-                                ? const Icon(Icons.person, color: homeBlue, size: 30)
-                                : null,
+                      // Informasi penjual hanya ditampilkan sebagai teks,
+                      // tanpa aksi untuk membuka profil toko.
+                      Row(children: [
+                        CircleAvatar(
+                          radius: 27,
+                          backgroundColor: homeLightBlue,
+                          backgroundImage:
+                              (product['sellerPhoto'] ?? '').toString().isNotEmpty
+                                  ? mavoraImageProvider(product['sellerPhoto'].toString())
+                                  : null,
+                          child: (product['sellerPhoto'] ?? '').toString().isEmpty
+                              ? const Icon(Icons.person, color: homeBlue, size: 30)
+                              : null,
+                        ),
+                        const SizedBox(width: 13),
+                        Expanded(
+                          child: Text(
+                            product['seller']?.toString() ?? 'Penjual MAVORA',
+                            style: const TextStyle(fontWeight: FontWeight.bold),
                           ),
-                          const SizedBox(width: 13),
-                          Expanded(
-                            child: Text(
-                              product['seller'].toString(),
-                              style: const TextStyle(
-                                fontWeight: FontWeight.bold,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
+                        ),
+                      ]),
                       const SizedBox(height: 20),
                       Row(
                         children: [
@@ -2502,7 +2191,11 @@ class _ProductDetailPageState extends State<ProductDetailPage> {
                           } catch (error) {
                             if (!context.mounted) return;
                             ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(content: Text('Chat tidak dapat dibuka: $error')),
+                              SnackBar(content: Text(
+                                product['id_mahasiswa']?.toString() == MavoraDataService().currentUserId
+                                    ? 'Ini produk toko kamu sendiri. Kamu tidak perlu mengirim chat ke akunmu.'
+                                    : 'Chat belum dapat dibuka. Coba beberapa saat lagi.',
+                              )),
                             );
                           }
                         },
@@ -2609,160 +2302,6 @@ class _ProductDetailPageState extends State<ProductDetailPage> {
 }
 
 
-// Form laporan produk. Controller dimiliki widget ini dan di-dispose
-// hanya ketika bottom sheet benar-benar selesai.
-class _FormLaporanProduk extends StatefulWidget {
-  const _FormLaporanProduk();
-
-  @override
-  State<_FormLaporanProduk> createState() => _FormLaporanProdukState();
-}
-
-class _FormLaporanProdukState extends State<_FormLaporanProduk> {
-  final TextEditingController detailController = TextEditingController();
-
-  String? alasanTerpilih;
-
-  final List<String> alasan = const [
-    'Produk terindikasi penipuan',
-    'Produk dilarang atau tidak sesuai aturan',
-    'Informasi produk tidak benar',
-    'Foto atau konten tidak pantas',
-    'Penjual meminta transaksi di luar ketentuan',
-    'Lainnya',
-  ];
-
-  @override
-  void dispose() {
-    detailController.dispose();
-    super.dispose();
-  }
-
-  void kirimLaporan() {
-    final alasan = alasanTerpilih;
-    if (alasan == null) return;
-
-    FocusScope.of(context).unfocus();
-
-    Navigator.of(context).pop(<String, String>{
-      'alasan': alasan,
-      'keterangan': detailController.text.trim(),
-    });
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final bottomInset = MediaQuery.of(context).viewInsets.bottom;
-
-    return SafeArea(
-      child: Padding(
-        padding: EdgeInsets.fromLTRB(
-          20,
-          18,
-          20,
-          18 + bottomInset,
-        ),
-        child: SingleChildScrollView(
-          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Center(
-                child: Container(
-                  width: 42,
-                  height: 4,
-                  decoration: BoxDecoration(
-                    color: Colors.grey.shade300,
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 18),
-              const Text(
-                'Laporkan Produk',
-                style: TextStyle(
-                  fontSize: 18,
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
-              const SizedBox(height: 6),
-              const Text(
-                'Pilih alasan yang paling sesuai dengan laporanmu.',
-                style: TextStyle(
-                  color: Colors.grey,
-                  fontSize: 12,
-                ),
-              ),
-              const SizedBox(height: 14),
-              ...alasan.map(
-                (item) => RadioListTile<String>(
-                  value: item,
-                  groupValue: alasanTerpilih,
-                  contentPadding: EdgeInsets.zero,
-                  dense: true,
-                  visualDensity: VisualDensity.compact,
-                  title: Text(
-                    item,
-                    style: const TextStyle(fontSize: 13),
-                  ),
-                  onChanged: (value) {
-                    setState(() {
-                      alasanTerpilih = value;
-                    });
-                  },
-                ),
-              ),
-              const SizedBox(height: 8),
-              TextField(
-                controller: detailController,
-                maxLines: 3,
-                minLines: 3,
-                maxLength: 500,
-                textCapitalization: TextCapitalization.sentences,
-                decoration: InputDecoration(
-                  hintText: 'Tambahkan keterangan (opsional)',
-                  alignLabelWithHint: true,
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  enabledBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(12),
-                    borderSide: BorderSide(color: Colors.grey.shade300),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 12),
-              SizedBox(
-                width: double.infinity,
-                child: ElevatedButton(
-                  onPressed: alasanTerpilih == null ? null : kirimLaporan,
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: homeBlue,
-                    foregroundColor: Colors.white,
-                    disabledBackgroundColor: Colors.grey.shade300,
-                    disabledForegroundColor: Colors.white,
-                    padding: const EdgeInsets.symmetric(vertical: 14),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                  ),
-                  child: const Text(
-                    'Kirim Laporan',
-                    style: TextStyle(fontWeight: FontWeight.bold),
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-
-// Daftar produk dengan filter
 class BrowseProductsPage extends StatefulWidget {
   final List<Map<String, dynamic>> products;
   final List<String> categories;
@@ -4182,6 +3721,188 @@ class _MavoraNotificationsPageState extends State<MavoraNotificationsPage> {
             },
           );
         },
+      ),
+    );
+  }
+}
+
+
+class PublicStoreProfilePage extends StatefulWidget {
+  final String storeId;
+  final ValueChanged<Map<String, dynamic>> onOpenProduct;
+
+  const PublicStoreProfilePage({
+    super.key,
+    required this.storeId,
+    required this.onOpenProduct,
+  });
+
+  @override
+  State<PublicStoreProfilePage> createState() => _PublicStoreProfilePageState();
+}
+
+class _PublicStoreProfilePageState extends State<PublicStoreProfilePage> {
+  final MavoraDataService service = MavoraDataService();
+  Map<String, dynamic>? store;
+  bool loading = true;
+  bool followBusy = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    try {
+      final result = await service.loadPublicStoreProfile(widget.storeId);
+      if (!mounted) return;
+      setState(() { store = result; loading = false; });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => loading = false);
+    }
+  }
+
+  Future<void> _toggleFollow() async {
+    final current = store;
+    if (current == null || current['isOwner'] == true || followBusy) return;
+    final wasFollowed = current['isFollowed'] == true;
+    setState(() {
+      followBusy = true;
+      current['isFollowed'] = !wasFollowed;
+      current['pengikut'] = ((current['pengikut'] as int?) ?? 0) + (wasFollowed ? -1 : 1);
+    });
+    try {
+      await service.toggleFollowStore(widget.storeId, !wasFollowed);
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          current['isFollowed'] = wasFollowed;
+          current['pengikut'] = ((current['pengikut'] as int?) ?? 0) + (wasFollowed ? 1 : -1);
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Belum berhasil memperbarui pengikut. Coba lagi.')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => followBusy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final data = store;
+    final products = (data?['products'] as List<Map<String, dynamic>>?) ?? [];
+    final photo = data?['fotoToko']?.toString() ?? '';
+    return Scaffold(
+      backgroundColor: homeBackground,
+      appBar: AppBar(
+        title: const Text('Profil Toko'),
+        backgroundColor: Colors.white,
+        foregroundColor: Colors.black87,
+        elevation: 0,
+      ),
+      body: loading
+          ? const Center(child: CircularProgressIndicator())
+          : data == null
+              ? const Center(child: Text('Profil toko tidak dapat dimuat.'))
+              : ListView(
+                  padding: const EdgeInsets.all(16),
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(20),
+                      decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(22)),
+                      child: Column(
+                        children: [
+                          CircleAvatar(
+                            radius: 42,
+                            backgroundColor: homeLightBlue,
+                            backgroundImage: photo.isNotEmpty ? mavoraImageProvider(photo) : null,
+                            child: photo.isEmpty ? const Icon(Icons.storefront, size: 38, color: homeBlue) : null,
+                          ),
+                          const SizedBox(height: 12),
+                          Text(data['nama_toko']?.toString() ?? 'Toko MAVORA',
+                            style: const TextStyle(fontSize: 21, fontWeight: FontWeight.bold)),
+                          const SizedBox(height: 4),
+                          Text(data['username']?.toString() ?? '@mahasiswa',
+                            style: const TextStyle(color: homeBlue)),
+                          const SizedBox(height: 18),
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                            children: [
+                              _stat('Pengikut', data['pengikut'] ?? 0),
+                              _stat('Mengikuti', data['mengikuti'] ?? 0),
+                              _stat('Produk tersedia', products.length),
+                            ],
+                          ),
+                          const SizedBox(height: 16),
+                          if (data['isOwner'] != true)
+                            SizedBox(
+                              width: double.infinity,
+                              child: OutlinedButton.icon(
+                                onPressed: followBusy ? null : _toggleFollow,
+                                icon: Icon(data['isFollowed'] == true ? Icons.check : Icons.person_add_alt_1),
+                                label: Text(data['isFollowed'] == true ? 'Mengikuti' : 'Ikuti'),
+                              ),
+                            )
+                          else
+                            const Text('Ini toko kamu', style: TextStyle(color: Colors.grey)),
+                          if ((data['bio'] ?? '').toString().trim().isNotEmpty) ...[
+                            const SizedBox(height: 12),
+                            Text(data['bio'].toString(), textAlign: TextAlign.center),
+                          ],
+                          if ((data['alamat'] ?? '').toString().trim().isNotEmpty) ...[
+                            const SizedBox(height: 8),
+                            Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+                              const Icon(Icons.location_on_outlined, color: Colors.redAccent, size: 18),
+                              Flexible(child: Text(data['alamat'].toString())),
+                            ]),
+                          ],
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 20),
+                    const Text('Produk tersedia', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+                    const SizedBox(height: 12),
+                    if (products.isEmpty)
+                      const Padding(padding: EdgeInsets.all(24), child: Text('Belum ada produk tersedia.', textAlign: TextAlign.center))
+                    else
+                      ...products.map((product) => Card(
+                        color: Colors.white,
+                        elevation: 0,
+                        child: ListTile(
+                          leading: _productThumb(product),
+                          title: Text(product['name']?.toString() ?? 'Produk'),
+                          subtitle: Text(product['price']?.toString() ?? ''),
+                          onTap: () => widget.onOpenProduct(product),
+                        ),
+                      )),
+                  ],
+                ),
+    );
+  }
+
+  Widget _stat(String label, Object value) => Column(
+    children: [
+      Text(value.toString(), style: const TextStyle(fontSize: 19, fontWeight: FontWeight.bold, color: homeBlue)),
+      const SizedBox(height: 4),
+      Text(label, style: const TextStyle(fontSize: 11, color: Colors.grey)),
+    ],
+  );
+
+  Widget _productThumb(Map<String, dynamic> product) {
+    final images = product['images'] as List? ?? const [];
+    final path = images.isNotEmpty ? images.first.toString() : '';
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(10),
+      child: SizedBox(
+        width: 54,
+        height: 54,
+        child: path.isEmpty
+            ? const ColoredBox(color: homeLightBlue, child: Icon(Icons.shopping_bag, color: homeBlue))
+            : Image(image: mavoraImageProvider(path), fit: BoxFit.cover,
+                errorBuilder: (_, __, ___) => const ColoredBox(color: homeLightBlue, child: Icon(Icons.shopping_bag, color: homeBlue))),
       ),
     );
   }
