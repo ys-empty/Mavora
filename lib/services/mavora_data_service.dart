@@ -386,19 +386,6 @@ class MavoraDataService {
     return resolved.first;
   }
 
-  Future<void> deleteProduct(String productId) async {
-    final rows = await _client.from('gambar_produk').select('storage_path').eq('id_produk', productId);
-    final paths = List<Map<String, dynamic>>.from(rows)
-        .map((row) => row['storage_path'].toString()).where((path) => path.isNotEmpty).toList();
-    await _client.from('produk').delete()
-        .eq('id_produk', productId)
-        .eq('id_mahasiswa', userId);
-    if (paths.isNotEmpty) {
-      try { await _client.storage.from(bucket).remove(paths); }
-      catch (_) { /* Product row is already removed; orphan cleanup can be retried separately. */ }
-    }
-  }
-
   Future<int> incrementProductView(String productId) async {
     final result = await _client.rpc(
       'increment_mavora_product_view',

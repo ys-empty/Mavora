@@ -446,15 +446,6 @@ class _HomeScreenState extends State<HomeScreen> {
       MaterialPageRoute(
         builder: (_) => SellerProductDetailPage(
           product: product,
-          onDelete: () async {
-            final confirm = await showDialog<bool>(context: context, builder: (dialogContext) => AlertDialog(
-              title: const Text('Hapus produk?'), content: const Text('Produk ini akan dihapus dari toko dan katalog.'),
-              actions: [TextButton(onPressed: () => Navigator.pop(dialogContext, false), child: const Text('Batal')), TextButton(onPressed: () => Navigator.pop(dialogContext, true), child: const Text('Hapus', style: TextStyle(color: Colors.red)))],
-            ));
-            if (confirm != true) return;
-            try { await dataService.deleteProduct(product['id'].toString()); if (mounted) { setState(() { myProducts.removeWhere((p) => p['id'].toString() == product['id'].toString()); }); Navigator.pop(context); } }
-            catch (error) { if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Produk gagal dihapus: $error'))); }
-          },
           onEdit: () async {
             final updated = await Navigator.push<bool>(
               context,
@@ -584,7 +575,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Widget buildHome() {
     final nearbyProducts = filteredProducts
-        .where((product) => product['status'] != 'Terjual')
+        .where((product) => product['status'] == 'Tersedia')
         .toList();
 
 
@@ -1248,9 +1239,8 @@ class _HomeScreenState extends State<HomeScreen> {
 class SellerProductDetailPage extends StatelessWidget {
   final Map<String, dynamic> product;
   final VoidCallback onEdit;
-  final Future<void> Function()? onDelete;
 
-  const SellerProductDetailPage({super.key, required this.product, required this.onEdit, this.onDelete});
+  const SellerProductDetailPage({super.key, required this.product, required this.onEdit});
 
   @override
   Widget build(BuildContext context) {
@@ -1384,10 +1374,6 @@ class SellerProductDetailPage extends StatelessWidget {
                         label: const Text('Kelola Produk', style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold)),
                         style: ElevatedButton.styleFrom(backgroundColor: homeBlue, foregroundColor: Colors.white, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(17))),
                       )),
-                      if (onDelete != null) ...[
-                        const SizedBox(width: 9),
-                        IconButton.filledTonal(onPressed: onDelete, tooltip: 'Hapus produk', icon: const Icon(Icons.delete_outline, color: Colors.red)),
-                      ],
                     ])))),
       ]),
     );
@@ -2344,7 +2330,7 @@ class _BrowseProductsPageState extends State<BrowseProductsPage> {
 
   List<Map<String, dynamic>> get visibleProducts {
     final result = widget.products.where((product) {
-      if (product['status'] == 'Terjual') return false;
+      if (product['status'] != 'Tersedia') return false;
       final categoryMatch = selectedCategory == 'Semua' ||
           product['category']?.toString() == selectedCategory;
       final condition = product['condition']?.toString() ?? '';
@@ -3132,7 +3118,7 @@ class _SearchProductsPageState extends State<SearchProductsPage> {
     final q = controller.text.trim().toLowerCase();
     if (q.isEmpty) return [];
     return widget.products.where((p) {
-      if (p['status'] == 'Terjual') return false;
+      if (p['status'] != 'Tersedia') return false;
       final name = p['name']?.toString().toLowerCase() ?? '';
       final category = p['category']?.toString().toLowerCase() ?? '';
       return name.contains(q) || category.contains(q);
